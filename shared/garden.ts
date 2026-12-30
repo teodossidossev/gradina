@@ -186,6 +186,19 @@ const planting = z
   })
   .describe('Plants of one variety that stand in one bed from one day to another.');
 
+const gardenNote = z
+  .strictObject({
+    id: ownId,
+    title: name,
+    year: z.int().min(2000).max(2200).describe('The year the note is for, from 2000 to 2200.'),
+    text: z
+      .string()
+      .min(1)
+      .max(200_000)
+      .describe('Markdown in Bulgarian, from 1 to 200,000 characters.'),
+  })
+  .describe('A note about the garden, such as the plan of a year.');
+
 export const gardenSchema = z.strictObject({
   name,
   area: z
@@ -206,6 +219,8 @@ export const gardenSchema = z.strictObject({
   crops: z.array(crop),
   varieties: z.array(variety),
   plantings: z.array(planting),
+  // A file from before the notes has no such list.
+  notes: z.array(gardenNote).default([]),
 });
 
 export type Garden = z.infer<typeof gardenSchema>;
@@ -214,3 +229,4 @@ export type Bed = z.infer<typeof bed>;
 export type Crop = z.infer<typeof crop>;
 export type Variety = z.infer<typeof variety>;
 export type Planting = z.infer<typeof planting>;
+export type GardenNote = z.infer<typeof gardenNote>;

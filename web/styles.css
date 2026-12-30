@@ -13,6 +13,10 @@
   --line: #dbe3d5;
   --line-strong: #b9c6b0;
   --focus: #1f5fbf;
+  --link: #256b2c;
+  --nav-mark: var(--growing);
+  --title-open: #e6efdf;
+  --title-open-edge: #5f7d52;
 
   /* What a planting does. */
   --seedling: #7a6bb5;
@@ -78,6 +82,9 @@
   --control-width: 40px;
   --control-padding: var(--space-3);
 
+  /* The first row of every page, with the links between them. */
+  --nav-height: calc(var(--control-height) + var(--space-2));
+
   /* The top of the page. The day is as wide as the longest one, and so is the button that plays.
      The page puts the real height of its top in the place of the reserve. */
   --page-side: var(--space-5);
@@ -127,6 +134,14 @@
   --season-mark: 16px;
   --season-share: 1;
   --pale-share: 0.5;
+
+  /* The notes: the column of their titles, how wide a text may be, and the cells of its tables. The
+     first column stays in view, so it leaves room for the others on a phone. */
+  --title-column: 220px;
+  --text-measure: 75ch;
+  --note-title-size: 1.75rem;
+  --cell-least: 4rem;
+  --first-cell-most: 8rem;
 
   color-scheme: light;
   background: var(--paper);

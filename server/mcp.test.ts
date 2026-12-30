@@ -92,7 +92,7 @@ function post(
   });
 }
 
-test('a client of either protocol finds the six tools and the instructions', async () => {
+test('a client of either protocol finds the seven tools and the instructions', async () => {
   for (const mode of ['legacy', 'auto'] as const) {
     const one = clientOf(mode);
     await connect(one);
@@ -102,12 +102,14 @@ test('a client of either protocol finds the six tools and the instructions', asy
       'list_changes',
       'read_days',
       'read_garden',
+      'read_note',
       'read_plantings',
       'undo_change',
     ]);
     const instructions = one.getInstructions() ?? '';
     assert.match(instructions, /try_only/);
-    assert.ok(instructions.split(/\s+/).length <= 150, instructions);
+    assert.match(instructions, /plan of a year, are\s+notes: read_garden names them/);
+    assert.ok(instructions.split(/\s+/).length <= 170, instructions);
     await one.close();
   }
 });
@@ -144,12 +146,13 @@ test('a body above 1 MB is refused, whether its length is told before or not', a
 interface Ground {
   crops: { id: string; name: string; varieties: { id: string; name: string }[] }[];
   years: Record<string, number>;
+  notes: { id: string; title: string; year: number; length: number }[];
   version: number;
   today: string;
 }
 
 test('the ground is read with its beds, its crops and the number of plantings, but without these', async () => {
-  const { crops, years, version, today, ...ground } = await ask<Ground>('read_garden');
+  const { crops, years, notes, version, today, ...ground } = await ask<Ground>('read_garden');
   const { name, area, frost, structures, beds } = SAMPLE;
   assert.deepEqual(ground, { name, area, frost, structures, beds });
   assert.equal(crops.length, 8);
@@ -162,8 +165,35 @@ test('the ground is read with its beds, its crops and the number of plantings, b
     ],
   });
   assert.deepEqual(years, { '2027': 16 });
+  const length = SAMPLE.notes[0]?.text.length;
+  assert.deepEqual(notes, [{ id: 'plan-2027', title: 'План 2027', year: 2027, length }]);
   assert.equal(version, 1);
   assert.match(today, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('a note is written, named with the length of its Markdown and read whole', async () => {
+  // The leaf counts as two characters, as in the limit of the text.
+  const winter = { id: 'winter', title: 'Зима', year: 2028, text: '## 🍂\n' };
+  await ask('change_garden', {
+    summary: 'Нова записка за зимата.',
+    operations: [{ do: 'add', list: 'notes', item: winter }],
+  });
+  const { notes } = await ask<Ground>('read_garden');
+  assert.deepEqual(notes.at(-1), { id: 'winter', title: 'Зима', year: 2028, length: 6 });
+  assert.deepEqual(await ask('read_note', { id: 'winter' }), { note: winter, version: 2 });
+  assert.deepEqual(await ask('read_note', { id: 'plan-2027' }), {
+    note: SAMPLE.notes[0],
+    version: 2,
+  });
+});
+
+test('an unknown note is answered with the ids of the notes', async () => {
+  assert.deepEqual(await refused('read_note', { id: 'plan-2026' }), {
+    error: 'not_found',
+    message: 'No note with id plan-2026.',
+    errors: [{ at: 'notes/plan-2026', text: 'It does not exist.' }],
+    known: [{ list: 'notes', ids: ['plan-2027'] }],
+  });
 });
 
 test('today is the day where the server stands', async (context) => {
@@ -548,7 +578,8 @@ test('a large ground is read page by page, with everything on one of them', asyn
   // Many crops without a variety, and one with many.
   const crops = [...SAMPLE.crops, ...copiesOf(110, tomato)];
   const varieties = [...SAMPLE.varieties, ...copiesOf(150, SAMPLE.varieties[0])];
-  importWith({ structures, beds, crops, varieties });
+  const notes = [...SAMPLE.notes, ...copiesOf(240, SAMPLE.notes[0])];
+  importWith({ structures, beds, crops, varieties, notes });
 
   const pages = await pagesOf<Pick<Garden, 'structures' | 'beds'> & Ground>('read_garden');
   assert.ok(pages.length > 1);
@@ -557,7 +588,12 @@ test('a large ground is read page by page, with everything on one of them', asyn
     assert.ok(page.beds.length <= 100);
     assert.ok(page.crops.length <= 100);
     assert.ok(page.crops.flatMap((crop) => crop.varieties).length <= 100);
+    assert.ok(page.notes.length <= 100);
   }
+  assert.deepEqual(
+    pages.flatMap((page) => page.notes.map(({ id }) => id)),
+    notes.map(({ id }) => id),
+  );
   assert.deepEqual(
     pages.flatMap((page) => page.structures),
     structures,
@@ -666,6 +702,7 @@ test('without a garden the tools say so', async () => {
     ['read_garden', {}],
     ['read_plantings', {}],
     ['read_days', { from: '2027-04-01', to: '2027-04-07' }],
+    ['read_note', { id: 'plan-2027' }],
   ] as const) {
     assert.equal((await refused(name, args)).error, 'no_garden');
   }
@@ -692,6 +729,7 @@ test('the schema of an operation explains the fields of a garden', async () => {
     /2027-04-15/,
     /clockwise/,
     /Bulgarian/,
+    /Markdown in Bulgarian, from 1 to 200,000 characters\./,
   ]) {
     assert.match(schema, text);
   }
@@ -726,6 +764,8 @@ test('arguments outside their limits are refused with their names', async () => 
     ['list_changes', { limit: 101 }, 'limit'],
     ['undo_change', {}, 'number'],
     ['read_garden', { bed: 'crate-1' }, 'arguments'],
+    ['read_note', {}, 'id'],
+    ['read_note', { id: 'plan-2027', next: '1-0' }, 'arguments'],
     ['change_garden', { summary: 'Промяна.', operations: [] }, 'operations'],
     [
       'change_garden',

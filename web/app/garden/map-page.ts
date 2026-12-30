@@ -19,6 +19,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { addDays, daysBetween, isDay, type Day } from '../../../shared/day.ts';
 import type { Garden } from '../../../shared/garden.ts';
 import { eventsBetween } from '../../../shared/season.ts';
+import { SiteNav } from '../site-nav';
 import { BedCard } from './bed-card';
 import { GardenData } from './garden-data';
 import { GardenMap, watchSize } from './garden-map';
@@ -57,7 +58,7 @@ interface Address {
 
 @Component({
   selector: 'app-map-page',
-  imports: [BedCard, GardenMap, WeekCards, YearStrip],
+  imports: [BedCard, GardenMap, SiteNav, WeekCards, YearStrip],
   templateUrl: './map-page.html',
   styleUrl: './map-page.css',
   host: { '[style.--top-height]': 'topHeight() + "px"' },
@@ -84,6 +85,10 @@ export class MapPage {
   });
   protected readonly day = computed<Day>(
     () => this.chosenDay() ?? this.openingDay() ?? this.today(),
+  );
+  // The one that the links take along. Without a garden only the address may have named a day.
+  protected readonly shownDay = computed(() =>
+    this.garden() === null ? this.chosenDay() : this.day(),
   );
   protected readonly bed = signal<string | null>(null);
   protected readonly chosenBed = computed(() =>

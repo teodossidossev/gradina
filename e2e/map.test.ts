@@ -164,6 +164,29 @@ for (const [where, width, body] of [
   });
 }
 
+test('the map stands whole below the links to the pages, with the beginning of the legend in view', async ({
+  page,
+}) => {
+  const height = 900;
+  await page.setViewportSize({ width: 1440, height });
+  // With the card of a bed the page is long enough for the links to scroll away.
+  await page.goto('/?day=2027-06-28&bed=open-bed');
+  await expect(page.locator('.legend')).toBeVisible();
+  await lettersAreThere(page);
+  const boxOf = async (selector: string) => (await page.locator(selector).boundingBox())!;
+  const nav = await boxOf('app-site-nav');
+  expect(nav.y).toBe(0);
+  expect((await boxOf('header.top')).y).toBeCloseTo(nav.height, 0);
+  const map = await boxOf('.card.map');
+  expect(map.y + map.height).toBeLessThan(height);
+  await expect(page.getByText('расте като разсад')).toBeInViewport({ ratio: 0.8 });
+
+  // The links go away with the page, and the top stays.
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await expect(page.locator('app-site-nav')).not.toBeInViewport();
+  expect((await boxOf('header.top')).y).toBe(0);
+});
+
 const longCards = '/?day=2027-04-08&bed=greenhouse-west';
 
 for (const [width, height, stays, cards, address] of [
@@ -194,7 +217,14 @@ for (const [width, height, stays, cards, address] of [
     const top = (await page.locator('header.top').boundingBox())!;
     const map = (await page.locator('.card.map').boundingBox())!;
     if (stays) {
-      expect(map.y).toBeCloseTo(top.y + top.height + 8, 0);
+      const room = map.y - top.y - top.height;
+      if (cards === 'the cards') {
+        expect(room).toBeCloseTo(8, 0);
+      } else {
+        // The page may end before the map comes as near to the top.
+        expect(room).toBeGreaterThanOrEqual(8);
+        await expect(page.locator('.legend')).toBeInViewport({ ratio: 0.99 });
+      }
       expect(map.y + map.height).toBeLessThanOrEqual(height);
       expect(map.x + map.width).toBeLessThan((await last.boundingBox())!.x);
     } else {
@@ -213,16 +243,19 @@ for (const [width, height] of [
     await page.setViewportSize({ width, height });
     await page.goto('/?day=2027-06-16&bed=greenhouse-west');
     await expect(page.locator('.crops button').first()).toBeVisible();
-    const count = await page.locator('button, input, [tabindex="0"]').count();
-    // Which one of them has the focus, and how far below the top of the page it stands.
+    const reached = 'a, button, input, [tabindex="0"]';
+    const count = await page.locator(reached).count();
+    // Which one of them has the focus, and how far below the top of the page it stands. The links
+    // to the pages stand above the top, so they are measured from the edge of the window.
     const focused = () =>
-      page.evaluate(() => {
-        const all = [...document.querySelectorAll('button, input, [tabindex="0"]')];
+      page.evaluate((reached) => {
+        const all = [...document.querySelectorAll(reached)];
         const now = document.activeElement!;
         const top = document.querySelector('header.top')!;
-        const below = now.getBoundingClientRect().top - top.getBoundingClientRect().bottom;
+        const edge = now.closest('app-site-nav') ? 0 : top.getBoundingClientRect().bottom;
+        const below = now.getBoundingClientRect().top - edge;
         return { index: all.indexOf(now), below: top.contains(now) ? 0 : below };
-      });
+      }, reached);
     const order = Array.from({ length: count }, (_, index) => index);
     for (const [key, expected] of [
       ['Tab', order],

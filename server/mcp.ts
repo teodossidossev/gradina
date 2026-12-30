@@ -31,7 +31,8 @@ const MOST_IDS = 40;
 
 const INSTRUCTIONS = `
 This server keeps one vegetable garden. Everything in it has an id. Lengths are centimetres, days are
-written as 2027-04-15, and names and notes are Bulgarian.
+written as 2027-04-15, and names and texts are Bulgarian. Long texts, such as the plan of a year, are
+notes: read_garden names them and read_note gives one.
 
 Read before you change: read_garden for the ground and the ids, read_plantings and read_days for what
 grows when. An answer with next is not whole: ask again with it for the rest. Never invent the id of
@@ -86,6 +87,8 @@ const daysInput = z
     error: `these are more than ${MOST_DAYS} days`,
   });
 
+const noteInput = z.strictObject({ id: z.string() });
+
 const changeInput = z.strictObject({
   summary: z
     .string()
@@ -122,7 +125,11 @@ function operationSchema(): Record<string, unknown> {
   const { name, area, frost } = gardenSchema.shape;
   const operation = z.union([
     ...LISTS.flatMap((one) => {
-      const item: z.ZodObject = gardenSchema.shape[one].element;
+      const item: z.ZodObject =
+        // The only list with a default, which wraps its schema.
+        one === 'notes'
+          ? gardenSchema.shape.notes.unwrap().element
+          : gardenSchema.shape[one].element;
       return [
         z.strictObject({ do: z.literal('add'), list: list(one), item }),
         z.strictObject({
@@ -206,7 +213,7 @@ function serverFor(store: Store, who: Who): McpServer {
 
   addTool(server, {
     name: 'read_garden',
-    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties, and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
+    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties, and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. Each note has its id, title, year and length in characters here; read_note gives the whole text. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
     input: gardenInput,
     annotations: READS,
     work: (page) => groundOf(readFrom(store), page.next),
@@ -234,6 +241,27 @@ function serverFor(store: Store, who: Who): McpServer {
     },
   });
 
+  const helpWithIds = ({ errors }: StoreError): Answer => knownIds(store.read().garden, errors);
+
+  addTool(server, {
+    name: 'read_note',
+    description: 'One note whole, with its text in Markdown.',
+    input: noteInput,
+    annotations: READS,
+    work: ({ id }) => {
+      const { garden, version } = readFrom(store);
+      const note = garden.notes.find((one) => one.id === id);
+      if (note === undefined) {
+        const missing = { list: 'notes', id } as const;
+        throw new StoreError('not_found', `No note with id ${id}.`, {
+          errors: [{ at: `notes/${id}`, text: 'It does not exist.', missing }],
+        });
+      }
+      return { note, version };
+    },
+    help: helpWithIds,
+  });
+
   addTool(server, {
     name: 'change_garden',
     description: `Changes the garden: adds, changes and removes things as one change with one number. Answers with the number, with how many things it touched (touched), and with the remarks that are new: what looks wrong but may be meant. At most ${MOST_SHOWN} remarks: remarks_left_out says how many more there are.`,
@@ -249,7 +277,7 @@ function serverFor(store: Store, who: Who): McpServer {
       const { change, touched, remarks } = store.change(ops, { who, via: 'mcp', summary });
       return { number: change.number, touched, ...withRemarks(remarks) };
     },
-    help: ({ errors }) => knownIds(store.read().garden, errors),
+    help: helpWithIds,
   });
 
   addTool(server, {
@@ -392,6 +420,12 @@ function groundOf(
         (varietiesOf.get(crop.id) ?? [null]).map((variety) => ({ crop, variety })),
       ),
       years: [...plantingsOf].map(([year, { length }]) => [year, length] as const).sort(),
+      notes: garden.notes.map(({ id, title, year, text }) => ({
+        id,
+        title,
+        year,
+        length: text.length,
+      })),
     },
     version,
     next,

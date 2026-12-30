@@ -4,7 +4,7 @@ import { placesOf, type Place } from './season.ts';
 
 // The fields of a garden that hold things with an id. Not beside the schema, because whoever imports
 // a value from there gets the whole library of the schema, which the pages do not need.
-export const LISTS = ['structures', 'beds', 'crops', 'varieties', 'plantings'] as const;
+export const LISTS = ['structures', 'beds', 'crops', 'varieties', 'plantings', 'notes'] as const;
 export type List = (typeof LISTS)[number];
 
 export interface Finding {
