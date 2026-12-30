@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
   request,
   type IncomingHttpHeaders,
@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import type { Garden } from '../shared/garden.ts';
+import { nightlyCopies, type Copies } from './copies.ts';
 import { siteServer } from './http.ts';
 import { openStore, type Store } from './store.ts';
 
@@ -33,13 +34,25 @@ let folder: string;
 let store: Store;
 // Another process with the same file, as the command is.
 let other: Store;
+let copies: Copies;
 let server: Server;
 
 beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), 'gradina-'));
   store = openStore(folder);
   other = openStore(folder);
-  server = siteServer({ web: folder, store, hosts: [TAILNET], owners: ['owner@example.com'] });
+  copies = nightlyCopies({
+    data: folder,
+    folder: join(folder, 'copies'),
+    now: () => new Date(2027, 3, 15, 12),
+  });
+  server = siteServer({
+    web: folder,
+    store,
+    hosts: [TAILNET],
+    owners: ['owner@example.com'],
+    health: () => ({ commit: '0a1b2c3', copy: copies.newest() }),
+  });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 });
 
@@ -324,6 +337,34 @@ test('a comment every 25 seconds keeps a quiet line open', async (t) => {
   for (const comment of await said(line, 2)) {
     assert.match(comment, /^:/);
   }
+});
+
+test('the health check tells the commit and the newest try of a copy', async (t) => {
+  t.after(() => copies.stop());
+  const health = async () => (await ask('GET', '/api/health')).body;
+  importSample();
+  assert.deepEqual(await health(), { ok: true, commit: '0a1b2c3', copy: null });
+  copies.start();
+  assert.deepEqual(await health(), {
+    ok: true,
+    commit: '0a1b2c3',
+    copy: { day: '2027-04-15', ok: true },
+  });
+});
+
+test('copies that cannot be written are told, and the site still answers', async (t) => {
+  t.after(() => copies.stop());
+  t.mock.method(console, 'error', () => undefined);
+  importSample();
+  // In the place of the folder stands a file.
+  writeFileSync(join(folder, 'copies'), '');
+  copies.start();
+  assert.deepEqual((await ask('GET', '/api/health')).body, {
+    ok: true,
+    commit: '0a1b2c3',
+    copy: { day: '2027-04-15', ok: false },
+  });
+  assert.equal((await ask('GET', '/api/garden')).status, 200);
 });
 
 test('the file is asked only while somebody listens', async (t) => {

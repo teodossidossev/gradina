@@ -1,36 +1,48 @@
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 export interface Settings {
   // The port on 127.0.0.1.
   port: number;
   // The folder of the data, as an absolute path.
   data: string;
+  // The folder of the nightly copies, as an absolute path.
+  copies: string;
   // Further host names under which the site is opened.
   hosts: string[];
   // The Tailscale logins that may change the garden.
   owners: string[];
+  // The commit of the installed release, or null when the site runs from a checkout.
+  commit: string | null;
 }
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
 export function readSettings(env: Environment): Settings {
+  const data = readDataFolder(env);
   return {
     port: readPort(env),
-    data: readDataFolder(env),
+    data,
+    copies: readFolder(env, 'GRADINA_COPIES', join(data, 'copies')),
     hosts: listOf(env['GRADINA_HOSTS']),
     owners: listOf(env['GRADINA_OWNERS']),
+    commit: env['GRADINA_COMMIT'] || null,
   };
 }
 
 // Apart from the others, because the command needs this one alone.
 export function readDataFolder(env: Environment): string {
-  const text = env['GRADINA_DATA'] || '~/.local/share/gradina';
+  return readFolder(env, 'GRADINA_DATA', '~/.local/share/gradina');
+}
+
+function readFolder(env: Environment, name: string, usual: string): string {
+  const text = env[name] || usual;
   const folder = text === '~' || text.startsWith('~/') ? join(homedir(), text.slice(1)) : text;
   if (!isAbsolute(folder)) {
-    throw new Error(`GRADINA_DATA has to be an absolute path, but it is "${text}".`);
+    throw new Error(`${name} has to be an absolute path, but it is "${text}".`);
   }
-  return folder;
+  // `join` drops the detours too, and behind a link the system would take another way than it.
+  return resolve(folder);
 }
 
 function readPort(env: Environment): number {

@@ -34,11 +34,108 @@ The settings are environment variables:
 | ---------------- | ------------------------ | --------------------------------------------------------------------------------------------- |
 | `GRADINA_PORT`   | `8791`                   | The port on 127.0.0.1                                                                         |
 | `GRADINA_DATA`   | `~/.local/share/gradina` | The folder of the data, as an absolute path                                                   |
+| `GRADINA_COPIES` | `copies` in that folder  | The folder of the nightly copies, as an absolute path                                         |
 | `GRADINA_HOSTS`  | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)       |
 | `GRADINA_OWNERS` | empty                    | The Tailscale logins that may change the garden, with commas. Every other login only reads it |
 
-Only this computer reaches the port. For your other devices put `tailscale serve` in front of it and
-name its host in `GRADINA_HOSTS`. Whoever uses this computer itself counts as an owner.
+Only this computer reaches the port, and whoever uses this computer itself counts as an owner. For
+your other devices see [below](#open-it-on-your-other-devices).
+
+## Install it
+
+On a Linux computer with systemd the site can run as a service of your user. It starts with the
+computer and restarts after a failure. In a clean checkout, without root:
+
+```bash
+deploy/install.sh
+```
+
+Settings go into `~/.config/gradina/env`, one `NAME=value` on each line. After a change of the port or
+of a folder run `deploy/install.sh` again, because the service may write only to the folders that it
+was installed with. Neither the data nor the copies can be where the installation removes files, such
+as in `~/.local/lib/gradina`, nor in `/tmp` or `/var/tmp`, which the service sees as empty folders of
+its own. After any other change this is enough:
+
+```bash
+systemctl --user restart gradina
+```
+
+To update, get the new commit and install again:
+
+```bash
+git pull
+deploy/install.sh
+```
+
+When the new release does not answer within 20 seconds, the script shows the end of its log and goes
+back to the one before. The last three releases stay in `~/.local/lib/gradina`. The service keeps the
+Node.js that installed it, so install again before you remove that version.
+
+`journalctl --user -u gradina` shows the log, and http://127.0.0.1:8791/api/health tells the commit
+that runs and how the newest copy went.
+
+### Open it on your other devices
+
+[Tailscale](https://tailscale.com/) carries the site to the devices of your own network, and tells it
+who is asking:
+
+```bash
+tailscale serve --bg 8791
+tailscale serve status    # shows the address, such as https://garden.example.ts.net
+```
+
+Put the name of that address and your login into `~/.config/gradina/env`, and restart the service:
+
+```bash
+GRADINA_HOSTS=garden.example.ts.net
+GRADINA_OWNERS=you@example.com
+```
+
+### Put a copy back
+
+Each night after 3 o'clock the site copies the garden's file to `garden-2027-04-15.sqlite` in the
+folder of the copies, unless nothing has changed since the newest one. The last 30 copies stay, and
+of the older ones the first of each month. A folder of your own for them has to be on a disk that
+knows hard links, so not on one with FAT or exFAT.
+
+To put a copy back, write your folder of the data and the copy into the first two lines, and run the
+whole block at once, with its brackets:
+
+```bash
+(
+  set -eu
+  data=~/.local/share/gradina
+  copy="$data/copies/garden-2027-04-15.sqlite"
+  before="$data/before-$(date +%Y-%m-%d-%H%M%S)"
+
+  # Both files are there, and the copy is whole.
+  ls -l "$data/garden.sqlite" "$copy"
+  node -e '
+    const { DatabaseSync } = require("node:sqlite");
+    const copy = new DatabaseSync(process.argv[1], { readOnly: true });
+    const { integrity_check: result } = copy.prepare("PRAGMA integrity_check").get();
+    const { at } = copy.prepare("SELECT at FROM changes ORDER BY number DESC").get();
+    console.log(`Check of the copy: ${result}. Its last change: ${at}`);
+    process.exit(result === "ok" ? 0 : 1);
+  ' "$copy"
+  mkdir "$before"
+  cp "$copy" "$before/new.sqlite"
+
+  systemctl --user stop gradina
+  for file in garden.sqlite garden.sqlite-wal garden.sqlite-shm; do
+    if [ -e "$data/$file" ]; then cp "$data/$file" "$before/$file"; fi
+  done
+  rm -f "$data/garden.sqlite-wal" "$data/garden.sqlite-shm"
+  mv -f "$before/new.sqlite" "$data/garden.sqlite"
+  systemctl --user start gradina
+  echo "The copy is in its place. The garden before it is in $before"
+)
+```
+
+It stops at the first step that fails. Until the service is stopped, nothing has changed. After that
+the service stays stopped, and the garden from before is in `garden.sqlite` or in the new `before-…`
+folder. The files `-wal` and `-shm` belong to the old `garden.sqlite` and would damage the copy. When
+`garden.sqlite` itself is gone, restart the service first: it makes an empty one.
 
 ## Describe your garden
 
@@ -177,6 +274,7 @@ the tests, the build and the tests in a browser (Google Chrome).
 | `server/` | The Node server: the data, the API, the MCP server and the built site         |
 | `web/`    | The pages (Angular)                                                           |
 | `e2e/`    | Tests that open the built site in a browser                                   |
+| `deploy/` | The installation as a service                                                 |
 
 [AGENTS.md](AGENTS.md) has the rules for whoever changes the code.
 

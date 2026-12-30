@@ -1,0 +1,32 @@
+# The template of the user unit. `deploy/install.sh` fills in what stands between two @.
+
+[Unit]
+Description=Gradina, the site of the vegetable garden
+
+[Service]
+WorkingDirectory=@CURRENT@
+ExecStart="@NODE@" server/main.ts
+Environment=GRADINA_COMMIT=@COMMIT@
+# A user service inherits the variables of the user manager. So each setting stands here with the
+# value that the installation worked out, and only the file, which it has read too, can replace it.
+Environment=GRADINA_PORT=@PORT@
+Environment="GRADINA_DATA=@DATA@"
+Environment="GRADINA_COPIES=@COPIES@"
+Environment=GRADINA_HOSTS= GRADINA_OWNERS=
+EnvironmentFile=-@ENV_FILE@
+Restart=on-failure
+RestartSec=5
+
+# The site writes only its data and the copies. A user unit gets these limits through a user
+# namespace, which older versions of systemd make only when asked.
+PrivateUsers=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths="@DATA@"
+# May be missing: when the disk of the copies is not there, the site still starts.
+ReadWritePaths="-@COPIES@"
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

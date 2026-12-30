@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { nightlyCopies } from './copies.ts';
 import { siteServer } from './http.ts';
 import { readSettings, type Settings } from './settings.ts';
 import { openStore, type Store } from './store.ts';
@@ -17,16 +18,22 @@ try {
   process.exit(1);
 }
 
-const { port, hosts, owners } = settings;
-const server = siteServer({ web, store, hosts, owners });
+const { port, data, hosts, owners, commit } = settings;
+const copies = nightlyCopies({ data, folder: settings.copies, now: () => new Date() });
+const health = () => ({ commit, copy: copies.newest() });
+const server = siteServer({ web, store, hosts, owners, health });
 
 // Only this machine reaches the port. Everybody else comes through `tailscale serve`.
 server.listen(port, '127.0.0.1', () => {
   console.log(`gradina: http://127.0.0.1:${port}`);
+  copies.start();
 });
 
-// The answers that are still on their way need the store.
-server.on('close', () => store.close());
+server.on('close', () => {
+  copies.stop();
+  // Only now, because the answers that are still on their way need it.
+  store.close();
+});
 // Once each, so that the same signal a second time ends a server that hangs.
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {

@@ -1,6 +1,20 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { CopyTry } from './copies.ts';
 import { StoreError, type Change, type Store } from './store.ts';
 import { mayChange, type Visitor } from './visitor.ts';
+
+export interface Health {
+  // The commit of the installed release, or null when the site runs from a checkout.
+  commit: string | null;
+  // The newest try of a nightly copy, or null when there was none.
+  copy: CopyTry | null;
+}
+
+export interface ApiOptions {
+  store: Store;
+  // What the health check tells besides that the site answers.
+  health?: () => Health;
+}
 
 export interface GardenApi {
   // Answers every address under `/api/`, for a visitor whose host is known already.
@@ -21,7 +35,7 @@ const REFUSALS: Partial<Record<StoreError['code'], string>> = {
   breaks_rules: 'Ако върнеш тази промяна, в градината ще има грешки.',
 };
 
-export function gardenApi({ store }: { store: Store }): GardenApi {
+export function gardenApi({ store, health }: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
 
   async function handle(
@@ -36,7 +50,7 @@ export function gardenApi({ store }: { store: Store }): GardenApi {
     if (method === 'POST' && undo !== null) {
       await answerUndo(request, response, visitor, String(undo[1]));
     } else if (method === 'GET' && pathname === '/api/health') {
-      sendJson(response, 200, { ok: true });
+      sendJson(response, 200, { ok: true, ...health?.() });
     } else if (method === 'GET' && pathname === '/api/garden') {
       const { garden, version } = store.read();
       const { name, owner } = visitor;
