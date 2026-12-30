@@ -1,0 +1,80 @@
+import type { Day } from './day.ts';
+import type { Bed, Garden, Planting } from './garden.ts';
+
+// The middle of a plant in centimetres from the bed's north-west corner.
+export interface Place {
+  x: number;
+  y: number;
+}
+
+export type Stage = 'before' | 'seedling' | 'growing' | 'harvest' | 'over';
+
+// In the order in which the events of one day are told.
+const EVENT_KINDS = ['sow_seedlings', 'sow', 'plant', 'harvest', 'clear'] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];
+
+export interface GardenEvent {
+  day: Day;
+  kind: EventKind;
+  planting: Planting;
+}
+
+export function placesOf(bed: Bed, planting: Planting): Place[] {
+  const { count, layout } = planting;
+  if (layout.kind === 'grid') {
+    // Plants for which the grid has no place are an error of the garden and stand nowhere.
+    return Array.from({ length: Math.min(count, layout.columns * layout.rows) }, (_, index) => ({
+      x: layout.x + (index % layout.columns) * layout.columnGap,
+      y: layout.y + Math.floor(index / layout.columns) * layout.rowGap,
+    }));
+  }
+  return Array.from({ length: count }, (_, index) => {
+    const angle = (2 * Math.PI * index) / count;
+    return {
+      x: bed.width / 2 + layout.radius * Math.sin(angle),
+      y: bed.length / 2 - layout.radius * Math.cos(angle),
+    };
+  });
+}
+
+export function stageOn(planting: Planting, day: Day): Stage {
+  const { seedlings, from, to, harvest } = planting;
+  if (day < from) {
+    return seedlings !== null && day >= seedlings.sow ? 'seedling' : 'before';
+  }
+  if (to !== null && day > to) {
+    return 'over';
+  }
+  return harvest !== null && day >= harvest.from && day <= harvest.to ? 'harvest' : 'growing';
+}
+
+export function standingOn(garden: Garden, bedId: string, day: Day): Planting[] {
+  return garden.plantings.filter((planting) => {
+    const stage = stageOn(planting, day);
+    return planting.bed === bedId && (stage === 'growing' || stage === 'harvest');
+  });
+}
+
+export function eventsBetween(garden: Garden, from: Day, to: Day): GardenEvent[] {
+  return EVENT_KINDS.flatMap((kind) =>
+    garden.plantings.flatMap((planting) => {
+      const day = dayOf(kind, planting);
+      return day !== null && day >= from && day <= to ? [{ day, kind, planting }] : [];
+    }),
+  ).sort((one, other) => (one.day < other.day ? -1 : one.day > other.day ? 1 : 0));
+}
+
+function dayOf(kind: EventKind, planting: Planting): Day | null {
+  switch (kind) {
+    case 'sow_seedlings':
+      return planting.seedlings?.sow ?? null;
+    case 'sow':
+      return planting.start === 'sown' ? planting.from : null;
+    case 'plant':
+      return planting.start === 'planted' ? planting.from : null;
+    case 'harvest':
+      return planting.harvest?.from ?? null;
+    case 'clear':
+      return planting.to;
+  }
+}

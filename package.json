@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node server/main.ts",
+    "garden": "node server/cli.ts",
     "dev": "ng serve",
     "build": "ng build",
     "typecheck": "tsc -p tsconfig.node.json",

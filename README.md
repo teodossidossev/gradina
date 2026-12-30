@@ -19,6 +19,93 @@ npm run build
 npm start        # http://127.0.0.1:8791
 ```
 
+## Describe your garden
+
+A garden is one JSON file. Keep yours outside this repository, or in its `data/` folder, which Git
+ignores. This is a whole garden with one bed and one planting:
+
+```json
+{
+  "name": "Малка градина",
+  "area": { "width": 400, "length": 300 },
+  "frost": { "until": "04-18", "from": "10-25" },
+  "structures": [],
+  "beds": [
+    {
+      "id": "first-bed",
+      "name": "Първа леха",
+      "kind": "raised",
+      "x": 50,
+      "y": 40,
+      "width": 120,
+      "length": 200,
+      "depth": 30,
+      "structure": null,
+      "note": ""
+    }
+  ],
+  "crops": [
+    {
+      "id": "tomato",
+      "name": "Домат",
+      "family": "Картофови",
+      "shape": "fruit",
+      "colour": "#d64532"
+    }
+  ],
+  "varieties": [
+    { "id": "tomato-dawn", "crop": "tomato", "name": "Ранна зора", "link": null, "note": "" }
+  ],
+  "plantings": [
+    {
+      "id": "early-tomatoes",
+      "bed": "first-bed",
+      "variety": "tomato-dawn",
+      "count": 6,
+      "layout": {
+        "kind": "grid",
+        "x": 30,
+        "y": 40,
+        "columns": 2,
+        "rows": 3,
+        "columnGap": 60,
+        "rowGap": 50
+      },
+      "spread": 50,
+      "start": "planted",
+      "seedlings": { "sow": "2027-02-10", "count": 8 },
+      "from": "2027-04-20",
+      "to": "2027-09-30",
+      "harvest": { "from": "2027-06-20", "to": "2027-09-15" },
+      "yieldKg": 18,
+      "note": ""
+    }
+  ]
+}
+```
+
+- Lengths are centimetres. `x` grows to the east and `y` to the south: for beds and structures from
+  the north-west corner of the area, for a `layout` from the north-west corner of its bed.
+- `structures` are what else a person sees there: a greenhouse, a path, a tree. They may reach beyond
+  the area to the east and the south, and a bed inside one names it in `structure`.
+- A `round` bed has its diameter as both `width` and `length`. Plants can stand on a circle around
+  the middle of any bed: `{ "kind": "ring", "radius": 45 }`.
+- `from` and `to` are the first and the last day in the bed. A planting that stays has `null` for
+  `to`.
+- Every field has to be there, `null` or `""` where there is nothing to say.
+
+[samples/garden.json](samples/garden.json) is a bigger garden, and
+[shared/garden.ts](shared/garden.ts) has every field with its limits.
+
+Check a file before you use it:
+
+```bash
+npm run garden -- check data/garden.json
+```
+
+It names what is wrong (`error`: such a garden cannot be saved) and what only looks wrong (`remark`:
+for example plants that stand very near to each other), and ends with 0 when there are no errors.
+
 ## Work on it
 
 `npm run dev` serves the pages with live reload on http://localhost:4200 and asks the server of
