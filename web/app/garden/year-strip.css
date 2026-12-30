@@ -1,0 +1,153 @@
+:host {
+  position: relative;
+  display: block;
+  height: calc(var(--strip-columns) + var(--strip-names));
+}
+
+svg {
+  display: block;
+  width: 100%;
+  height: var(--strip-columns);
+  border-bottom: var(--line-thin) solid var(--line-strong);
+}
+
+.frost {
+  fill: var(--frost);
+}
+
+.standing {
+  fill: var(--strip-growing);
+}
+
+.picked {
+  fill: var(--strip-picking);
+}
+
+.month {
+  position: absolute;
+  top: var(--strip-columns);
+  left: calc(100% * var(--start) / var(--days));
+  width: calc(100% * var(--width) / var(--days));
+  padding-top: var(--strip-tick);
+  color: var(--ink-soft);
+  font-size: var(--month-size);
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* The line between two months. */
+.month::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--line-thin);
+  height: var(--strip-tick);
+  background: var(--line-strong);
+  content: '';
+}
+
+.month.chosen {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.short {
+  display: none;
+}
+
+.today,
+.chosen-day {
+  position: absolute;
+  top: calc(-1 * var(--strip-tick));
+  left: calc(100% * (var(--day) + 0.5) / var(--days));
+  pointer-events: none;
+}
+
+.today {
+  margin-left: calc(-1 * var(--strip-tick));
+  border: var(--strip-tick) solid transparent;
+  border-top-color: var(--ink-soft);
+  border-bottom-width: 0;
+}
+
+.chosen-day {
+  width: var(--line-thick);
+  height: calc(var(--strip-columns) + var(--strip-tick));
+  margin-left: calc(var(--line-thick) / -2);
+  background: var(--ink);
+}
+
+/* Its middle stands on the line below the columns. */
+.chosen-day::after {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: var(--strip-dot);
+  height: var(--strip-dot);
+  border: var(--line-medium) solid var(--card);
+  border-radius: 50%;
+  background: var(--ink);
+  transform: translate(-50%, 50%);
+  content: '';
+}
+
+/* Only the marks behind it are seen. Its ends stand half a thumb further out than the middles of the
+   first and the last day, so that the thumb is always over the mark. */
+input {
+  position: absolute;
+  top: calc(-1 * var(--strip-tick));
+  left: calc(50% / var(--days) - var(--strip-thumb-width) / 2);
+  width: calc(100% - 100% / var(--days) + var(--strip-thumb-width));
+  height: calc(100% + var(--strip-tick));
+  margin: 0;
+  appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+input::-webkit-slider-thumb {
+  width: var(--strip-thumb-width);
+  height: var(--strip-thumb-height);
+  appearance: none;
+  background: none;
+  cursor: grab;
+}
+
+input::-moz-range-thumb {
+  width: var(--strip-thumb-width);
+  height: var(--strip-thumb-height);
+  border: 0;
+  background: none;
+  cursor: grab;
+}
+
+input:focus-visible {
+  outline: none;
+}
+
+input:focus-visible + .chosen-day {
+  background: var(--focus);
+}
+
+input:focus-visible + .chosen-day::after {
+  background: var(--focus);
+  box-shadow: 0 0 0 var(--line-thick) var(--focus);
+}
+
+/* The long names touch each other when the strip is only a little wider than on a phone. */
+@media (max-width: 1100px) {
+  .month {
+    font-family: var(--font-condensed);
+  }
+}
+
+@media (max-width: 699.98px) {
+  .long {
+    display: none;
+  }
+
+  .short {
+    display: inline;
+  }
+}

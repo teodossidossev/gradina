@@ -4,9 +4,11 @@ import { RouterOutlet } from '@angular/router';
 @Component({
   selector: 'app-root',
   imports: [RouterOutlet],
-  template: `
-    <header><h1>Градина</h1></header>
-    <main><router-outlet /></main>
+  template: `<main><router-outlet /></main>`,
+  styles: `
+    main {
+      min-height: 100dvh;
+    }
   `,
 })
 export class App {}

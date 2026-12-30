@@ -1,0 +1,228 @@
+<svg
+  #svg
+  class="map"
+  role="group"
+  aria-label="Карта на градината"
+  [attr.viewBox]="drawing().left + ' 0 ' + drawing().width + ' ' + drawing().height"
+>
+  <!-- An inner svg cuts what reaches further than its own box. -->
+  <svg [attr.width]="garden().area.width" [attr.height]="garden().area.length">
+    <rect class="lawn" width="100%" height="100%" />
+    <path class="metres" [attr.d]="metres()" />
+    @for (structure of low(); track structure.id) {
+      <svg
+        [attr.class]="structure.kind"
+        [attr.x]="structure.x"
+        [attr.y]="structure.y"
+        [attr.width]="structure.width"
+        [attr.height]="structure.length"
+      >
+        @switch (structure.kind) {
+          @case ('water') {
+            <circle class="tap" cx="50%" cy="50%" r="50%" />
+            <svg viewBox="-12 -12 24 24">
+              <path class="drop" d="M0 -7C2.5 -3.5 5 -1 5 2A5 5 0 0 1 -5 2C-5 -1 -2.5 -3.5 0 -7Z" />
+            </svg>
+          }
+          @case ('hedge') {
+            <rect class="outer" width="100%" height="100%" [attr.rx]="structure.inset * 3" />
+            <rect
+              class="inner"
+              [attr.x]="structure.inset"
+              [attr.y]="structure.inset"
+              [attr.width]="structure.width - 2 * structure.inset"
+              [attr.height]="structure.length - 2 * structure.inset"
+              [attr.rx]="structure.inset * 2.5"
+            />
+          }
+          @case ('compost') {
+            <rect class="outer" width="100%" height="100%" />
+            <rect
+              class="inner"
+              [attr.x]="structure.inset"
+              [attr.y]="structure.inset"
+              [attr.width]="structure.width - 2 * structure.inset"
+              [attr.height]="structure.length - 2 * structure.inset"
+            />
+            <rect class="heap" x="25%" y="25%" width="50%" height="50%" rx="4" />
+          }
+          @default {
+            <rect class="surface" width="100%" height="100%" />
+            <path class="lines" [attr.d]="structure.lines" />
+            <rect class="edge" width="100%" height="100%" />
+            @if (structure.kind === 'tent') {
+              <circle class="post" cx="0" cy="0" r="9" />
+              <circle class="post" cx="100%" cy="0" r="9" />
+              <circle class="post" cx="0" cy="100%" r="9" />
+              <circle class="post" cx="100%" cy="100%" r="9" />
+            }
+          }
+        }
+      </svg>
+    }
+  </svg>
+
+  @for (bed of beds(); track bed.id) {
+    <g
+      class="bed"
+      [class]="bed.kind"
+      [class.chosen]="bed.id === chosen()"
+      role="button"
+      tabindex="0"
+      [attr.aria-label]="bed.label"
+      [attr.aria-pressed]="bed.id === chosen()"
+      [attr.transform]="'translate(' + bed.x + ' ' + bed.y + ')'"
+      (click)="toggle(bed)"
+      (keydown.enter)="toggle(bed)"
+      (keydown.space)="toggle(bed); $event.preventDefault()"
+    >
+      <rect
+        class="reach"
+        [attr.x]="-bed.reach.left"
+        [attr.y]="-bed.reach.top"
+        [attr.width]="bed.reach.left + bed.width + bed.reach.right"
+        [attr.height]="bed.reach.top + bed.length + bed.reach.bottom"
+        [attr.rx]="bed.rounding"
+      />
+      <!-- The box of the whole area, so that no plant reaches out of it; its zero stays at the bed. -->
+      <svg
+        class="inside-area"
+        [attr.x]="-bed.x"
+        [attr.y]="-bed.y"
+        [attr.width]="garden().area.width"
+        [attr.height]="garden().area.length"
+        [attr.viewBox]="
+          -bed.x + ' ' + -bed.y + ' ' + garden().area.width + ' ' + garden().area.length
+        "
+      >
+        <rect
+          class="wall"
+          [attr.width]="bed.width"
+          [attr.height]="bed.length"
+          [attr.rx]="bed.rounding"
+        />
+        <rect
+          class="soil"
+          [attr.x]="bed.edge"
+          [attr.y]="bed.edge"
+          [attr.width]="bed.width - 2 * bed.edge"
+          [attr.height]="bed.length - 2 * bed.edge"
+          [attr.rx]="bed.rounding"
+        />
+        @for (planting of bed.plantings; track planting.id) {
+          @for (line of planting.lines; track $index) {
+            <line
+              [attr.x1]="line.x1"
+              [attr.y1]="line.y1"
+              [attr.x2]="line.x2"
+              [attr.y2]="line.y2"
+              [attr.stroke]="planting.lineColour"
+              [attr.stroke-width]="planting.width"
+              [attr.stroke-dasharray]="'0 ' + line.gap"
+            />
+            @if (planting.ripe && planting.crop.shape === 'root') {
+              <line
+                [attr.x1]="line.x1"
+                [attr.y1]="line.y1"
+                [attr.x2]="line.x2"
+                [attr.y2]="line.y2"
+                [attr.stroke]="planting.crop.colour"
+                [attr.stroke-width]="planting.width * 0.4"
+                [attr.stroke-dasharray]="'0 ' + line.gap"
+              />
+            }
+          }
+          @for (transform of planting.transforms; track $index) {
+            <g
+              class="plant"
+              [appPlant]="planting.crop"
+              [ripe]="planting.ripe"
+              [attr.transform]="transform"
+            />
+          }
+        }
+      </svg>
+      @for (frame of frames(); track frame.name) {
+        <rect
+          [class]="frame.name"
+          [attr.x]="-frame.away"
+          [attr.y]="-frame.away"
+          [attr.width]="bed.width + 2 * frame.away"
+          [attr.height]="bed.length + 2 * frame.away"
+          [attr.rx]="bed.rounding + frame.away"
+        />
+      }
+    </g>
+  }
+
+  <svg class="crowns" [attr.width]="garden().area.width" [attr.height]="garden().area.length">
+    @for (tree of trees(); track tree.id) {
+      <ellipse
+        class="crown"
+        [attr.cx]="tree.x + tree.width / 2"
+        [attr.cy]="tree.y + tree.length / 2"
+        [attr.rx]="tree.width / 2"
+        [attr.ry]="tree.length / 2"
+      />
+      <circle
+        class="trunk"
+        [attr.cx]="tree.x + tree.width / 2"
+        [attr.cy]="tree.y + tree.length / 2"
+        [attr.r]="tree.trunk"
+      />
+    }
+  </svg>
+
+  <g class="names">
+    @for (name of structureNames(); track name.id) {
+      <text
+        [class]="name.kind"
+        [class.light]="name.light"
+        [attr.x]="name.x"
+        [attr.y]="name.y"
+        [attr.font-size]="name.size"
+        [attr.transform]="turn(name)"
+      >
+        {{ name.text }}
+      </text>
+    }
+    <!-- Every bed says the same as the name of its button. -->
+    <g aria-hidden="true">
+      @for (name of namesInside(); track name.id) {
+        <text class="inside light" [attr.x]="name.x" [attr.y]="name.y" [attr.font-size]="name.size">
+          {{ name.text }}
+        </text>
+      }
+      @for (name of namesUnder(); track name.id) {
+        <text
+          class="under"
+          [class.light]="name.onBed"
+          [attr.x]="name.x"
+          [attr.y]="name.y"
+          [attr.font-size]="name.size"
+        >
+          {{ name.text }}
+        </text>
+      }
+    </g>
+  </g>
+
+  <g
+    class="foot"
+    [attr.font-size]="footSize()"
+    [attr.transform]="
+      'translate(' + drawing().left + ' ' + (garden().area.length + drawing().foot * 0.6) + ')'
+    "
+  >
+    <path class="bar" [attr.d]="bar()" />
+    <text [attr.x]="barStart + metre + footSize() / 2">{{ metreWords }}</text>
+    <text class="north" [attr.x]="drawing().width - footSize() * 1.5">север</text>
+    <path
+      class="arrow"
+      d="M0 -.8L.5 .6L0 .3L-.5 .6Z"
+      [attr.transform]="
+        'translate(' + (drawing().width - footSize() * 0.7) + ' 0) scale(' + footSize() + ')'
+      "
+    />
+  </g>
+</svg>

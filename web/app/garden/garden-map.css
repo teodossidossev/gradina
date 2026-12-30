@@ -1,0 +1,271 @@
+:host {
+  display: block;
+}
+
+/* The page says how high the map may grow. */
+.map {
+  display: block;
+  width: 100%;
+  max-height: var(--map-height);
+
+  /* The frame of a bed at the edge of the area reaches over it. */
+  overflow: visible;
+  font-family: var(--font-condensed);
+}
+
+.lawn {
+  fill: var(--lawn);
+}
+
+.metres {
+  fill: none;
+  stroke: var(--lawn-line);
+  stroke-width: var(--line-thin);
+  vector-effect: non-scaling-stroke;
+}
+
+.surface {
+  stroke: none;
+}
+
+.lines,
+.edge {
+  fill: none;
+  stroke-width: var(--line-thin);
+  vector-effect: non-scaling-stroke;
+}
+
+/* Half of an edge lies outside of its box and is cut. */
+.edge {
+  stroke-width: var(--line-edge);
+}
+
+.greenhouse .surface {
+  fill: var(--roof);
+  fill-opacity: 0.85;
+}
+
+.greenhouse .lines {
+  stroke: var(--roof-rib);
+}
+
+.greenhouse .edge {
+  stroke: var(--roof-edge);
+}
+
+.tent .surface {
+  fill: var(--tent);
+  fill-opacity: 0.85;
+}
+
+/* Its posts stand on the corners and are seen whole. */
+.tent {
+  overflow: visible;
+}
+
+.tent .edge {
+  stroke: var(--tent-edge);
+  stroke-width: var(--line-medium);
+  stroke-dasharray: var(--dashes);
+}
+
+.post {
+  fill: var(--tent-post);
+}
+
+.building .surface {
+  fill: var(--building);
+}
+
+.building .lines,
+.building .edge {
+  stroke: var(--building-edge);
+}
+
+.building .lines {
+  stroke-opacity: 0.45;
+}
+
+.path .surface {
+  fill: var(--path);
+}
+
+.path .lines {
+  stroke: var(--path-joint);
+}
+
+.hedge .outer {
+  fill: var(--hedge);
+}
+
+.hedge .inner {
+  fill: var(--hedge-middle);
+}
+
+.compost .outer {
+  fill: var(--compost-board);
+}
+
+.compost .inner {
+  fill: var(--compost);
+}
+
+.heap {
+  fill: var(--ink);
+  fill-opacity: 0.3;
+}
+
+.tap {
+  fill: var(--tap);
+}
+
+.drop {
+  fill: var(--card);
+}
+
+.crowns {
+  pointer-events: none;
+}
+
+.crown {
+  fill: var(--crown);
+  fill-opacity: 0.5;
+  stroke: var(--hedge);
+  stroke-width: var(--line-dots);
+  stroke-dasharray: var(--dots);
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.trunk {
+  fill: var(--soil);
+}
+
+.bed {
+  outline: none;
+  cursor: pointer;
+}
+
+.reach {
+  fill: transparent;
+}
+
+.wall {
+  fill: var(--board);
+}
+
+.crate .wall {
+  fill: var(--crate);
+}
+
+.round .wall {
+  fill: var(--pot);
+}
+
+.soil {
+  fill: var(--soil);
+}
+
+.bed line {
+  stroke-linecap: round;
+}
+
+.frame,
+.focus {
+  fill: none;
+  stroke: none;
+  stroke-width: var(--line-thick);
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.bed:hover .frame {
+  stroke: var(--ink-soft);
+  stroke-width: var(--line-medium);
+}
+
+.bed.chosen .frame {
+  stroke: var(--ink);
+  stroke-width: var(--line-thick);
+}
+
+.bed:focus-visible .focus {
+  stroke: var(--focus);
+}
+
+text {
+  fill: var(--ink);
+  dominant-baseline: central;
+}
+
+.names {
+  pointer-events: none;
+}
+
+/* Without rounded widths small letters stand as they were measured in large ones. */
+.names text {
+  font-weight: 600;
+  text-anchor: middle;
+  text-rendering: geometricPrecision;
+}
+
+/* On a path and under a crown the soft ink would be too pale. */
+.names .greenhouse,
+.names .tent,
+.names .building,
+.names .water {
+  fill: var(--ink-soft);
+}
+
+/* The hatches must not run through the letters. */
+.names .building {
+  stroke: var(--building);
+  stroke-width: var(--name-ground);
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+/* A plant may be wider than its crate and reach under these letters. */
+.names .under {
+  stroke: var(--lawn);
+  stroke-width: var(--name-ground);
+  stroke-linejoin: round;
+  font-weight: 700;
+  paint-order: stroke;
+}
+
+/* The dark edge is what the white letters are read against, on leaves as well as on a hedge. */
+.names .light {
+  fill: var(--card);
+  stroke: var(--ink);
+  stroke-width: var(--name-edge);
+  stroke-linejoin: round;
+  font-weight: 700;
+  paint-order: stroke;
+}
+
+.bar {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: var(--line-medium);
+  vector-effect: non-scaling-stroke;
+}
+
+.foot text {
+  font-weight: 700;
+}
+
+.north {
+  text-anchor: end;
+}
+
+.arrow {
+  fill: var(--ink);
+}
+
+/* There is no room for them in the beds of a phone. */
+@media (max-width: 699.98px) {
+  .inside {
+    display: none;
+  }
+}

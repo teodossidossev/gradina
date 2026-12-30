@@ -1,0 +1,81 @@
+<header #top class="top">
+  <div class="line">
+    <h1>{{ heading() }}</h1>
+    @if (garden()) {
+      @if (years().length > 1) {
+        <select aria-label="Година" (change)="chooseYear($event)">
+          @for (one of years(); track one) {
+            <option [value]="one" [selected]="one === year()">{{ one }}</option>
+          }
+        </select>
+      }
+      <p class="day">
+        <span class="date">{{ dayWords() }}</span>
+        <span class="weekday">{{ weekday() }}</span>
+      </p>
+      <!-- The signs of the small buttons say nothing to a screen reader, so it gets the words. -->
+      <div class="buttons">
+        <button type="button" (click)="step(-1)">
+          <span class="wide">‹ Седмица</span>
+          <span class="small" aria-hidden="true">‹</span>
+          <span class="small visually-hidden">Седмица назад</span>
+        </button>
+        <button type="button" (click)="chooseToday()">Днес</button>
+        <button type="button" (click)="step(1)">
+          <span class="wide">Седмица ›</span>
+          <span class="small" aria-hidden="true">›</span>
+          <span class="small visually-hidden">Седмица напред</span>
+        </button>
+        <button type="button" class="play" (click)="togglePlay()">
+          <span class="wide">{{ playing() ? 'Спри' : 'Пусни годината' }}</span>
+          <span class="small" aria-hidden="true">{{ playing() ? '■' : '▶' }}</span>
+          <span class="small visually-hidden">{{ playing() ? 'Спри' : 'Пусни годината' }}</span>
+        </button>
+      </div>
+    }
+  </div>
+  @if (garden(); as garden) {
+    <app-year-strip
+      [garden]="garden"
+      [day]="day()"
+      [today]="today()"
+      (dayChange)="chooseDay($event)"
+    />
+  }
+</header>
+
+<div class="content">
+  <div role="status">
+    @switch (state()) {
+      @case ('loading') {
+        <p>Зареждам градината…</p>
+      }
+      @case ('absent') {
+        <p>Тук още няма градина.</p>
+        <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+      }
+      @case ('failed') {
+        <p class="failed">
+          Градината не се зареди.
+          <button type="button" (click)="readAgain()">Опитай пак</button>
+        </p>
+      }
+    }
+  </div>
+
+  @if (garden(); as garden) {
+    <div class="card map">
+      <app-garden-map
+        [garden]="garden"
+        [day]="day()"
+        [chosen]="bed()"
+        (chosenChange)="chooseBed($event)"
+      />
+    </div>
+    <ul class="card legend" aria-label="Цветовете на лентата">
+      <li><span class="colour standing"></span>в лехата</li>
+      <li><span class="colour picked"></span>бере се</li>
+      <li><span class="colour frost"></span>може да има слана</li>
+    </ul>
+  }
+</div>
