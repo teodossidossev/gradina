@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { gardenSchema, type Garden } from '../shared/garden.ts';
-import { checkGarden, type Finding } from '../shared/rules.ts';
+import { checkGarden, LISTS, type Finding, type List } from '../shared/rules.ts';
 
 export interface Who {
   // The Tailscale login, or null for somebody at this computer.
@@ -31,10 +31,6 @@ export interface Change {
   undone: number | null;
 }
 
-const LISTS = ['structures', 'beds', 'crops', 'varieties', 'plantings'] as const;
-
-export type List = (typeof LISTS)[number];
-
 export type Operation =
   | {
       [L in List]:
@@ -44,10 +40,16 @@ export type Operation =
     }[List]
   | { do: 'garden'; fields: Partial<Pick<Garden, 'name' | 'area' | 'frost'>> };
 
-export interface ChangeResult {
-  change: Change;
+export interface TrialResult {
+  // How many things the change records: those that are different, or all of them for a change of the
+  // whole garden. The name, the area and the frost days are one thing.
+  touched: number;
   // Those that were not there before the change.
   remarks: Finding[];
+}
+
+export interface ChangeResult extends TrialResult {
+  change: Change;
 }
 
 export interface Store {
@@ -55,6 +57,8 @@ export interface Store {
   read(): { garden: Garden | null; version: number };
   // All of the operations or none of them.
   change(ops: Operation[], by: Actor & { summary: string }): ChangeResult;
+  // What `change` would answer, or its refusal, without writing anything.
+  try(ops: Operation[]): TrialResult;
   undo(number: number, by: Actor): ChangeResult;
   // The newest first.
   changes(limit: number): Change[];
@@ -75,9 +79,10 @@ type Code =
   | 'not_found'
   | 'already_undone'
   | 'changed_since'
+  | 'page_expired'
   | 'breaks_rules';
 
-// The store refused, and nothing was written.
+// What was asked of the garden is refused, and nothing was written.
 export class StoreError extends Error {
   readonly code: Code;
   // The changes that stand in the way of an undo, the newest first.
@@ -238,11 +243,16 @@ function switchToWal(database: DatabaseSync): void {
   }
 }
 
-function transaction<T>(database: DatabaseSync, kind: 'DEFERRED' | 'IMMEDIATE', work: () => T): T {
+function transaction<T>(
+  database: DatabaseSync,
+  kind: 'DEFERRED' | 'IMMEDIATE',
+  work: () => T,
+  end: 'COMMIT' | 'ROLLBACK' = 'COMMIT',
+): T {
   database.exec(`BEGIN ${kind}`);
   try {
     const result = work();
-    database.exec('COMMIT');
+    database.exec(end);
     return result;
   } catch (error) {
     // SQLite ends the transaction by itself after some failures, such as a full disk.
@@ -269,24 +279,15 @@ class SqliteStore implements Store {
   }
 
   change(ops: Operation[], by: Actor & { summary: string }): ChangeResult {
-    return this.#write(() => {
-      const before = this.#things();
-      const garden = gardenOf(before);
-      if (garden === null) {
-        throw new StoreError('no_garden', 'There is no garden yet.');
-      }
-      const wanted = this.#applied(before, ops);
-      // Checked as given too, because JSON turns a NaN into a null that the schema allows.
-      checkChange(garden, gardenOf(wanted));
-      const after = asStored(wanted);
-      const changed = gardenOf(after);
-      const remarks = checkChange(garden, changed);
-      if (isDeepStrictEqual(changed, garden)) {
-        throw new StoreError('no_change', 'The garden is like this already.');
-      }
-      const { who, via, summary } = by;
-      return { change: this.#save(before, after, { who, via, summary, whole: false }), remarks };
-    });
+    return this.#write(() => this.#changed(ops, by));
+  }
+
+  try(ops: Operation[]): TrialResult {
+    // Nobody ever reads who made it, because the rollback leaves nothing of it.
+    const by = { who: { login: null, name: '' }, via: 'mcp', summary: '' } as const;
+    const work = (): ChangeResult => this.#changed(ops, by);
+    const { touched, remarks } = transaction(this.#database, 'IMMEDIATE', work, 'ROLLBACK');
+    return { touched, remarks };
   }
 
   undo(number: number, { who, via }: Actor): ChangeResult {
@@ -316,9 +317,9 @@ class SqliteStore implements Store {
       const remarks = checkChange(gardenOf(before), gardenOf(after));
       const summary = `Върната е промяна ${number}.`;
       const whole = target.whole === 1;
-      const change = this.#save(before, after, { who, via, summary, whole, undoes: number });
-      this.#markUndone(change);
-      return { change, remarks };
+      const saved = this.#save(before, after, { who, via, summary, whole, undoes: number });
+      this.#markUndone(saved.change);
+      return { ...saved, remarks };
     });
   }
 
@@ -353,8 +354,8 @@ class SqliteStore implements Store {
         throw new StoreError('garden_exists', 'There is a garden already.');
       }
       const summary = 'Внесена е градина от файл.';
-      const change = this.#save(before, after, { who, via: 'import', summary, whole: true });
-      return { change, remarks };
+      const saved = this.#save(before, after, { who, via: 'import', summary, whole: true });
+      return { ...saved, remarks };
     });
   }
 
@@ -379,6 +380,25 @@ class SqliteStore implements Store {
     return result;
   }
 
+  #changed(ops: Operation[], by: Actor & { summary: string }): ChangeResult {
+    const before = this.#things();
+    const garden = gardenOf(before);
+    if (garden === null) {
+      throw new StoreError('no_garden', 'There is no garden yet.');
+    }
+    const wanted = this.#applied(before, ops);
+    // Checked as given too, because JSON turns a NaN into a null that the schema allows.
+    checkChange(garden, gardenOf(wanted));
+    const after = asStored(wanted);
+    const changed = gardenOf(after);
+    const remarks = checkChange(garden, changed);
+    if (isDeepStrictEqual(changed, garden)) {
+      throw new StoreError('no_change', 'The garden is like this already.');
+    }
+    const { who, via, summary } = by;
+    return { ...this.#save(before, after, { who, via, summary, whole: false }), remarks };
+  }
+
   #lastNumber(): number {
     const row = this.#database.prepare('SELECT max(number) AS number FROM changes').get();
     return (row as { number: number | null }).number ?? 0;
@@ -394,42 +414,37 @@ class SqliteStore implements Store {
   #applied(before: Things, ops: Operation[]): Things {
     const parsed = operations.safeParse(ops);
     if (!parsed.success) {
-      const texts = parsed.error.issues.map(({ path, message }) => `${path.join('.')}: ${message}`);
-      throw new StoreError('invalid_operation', `An operation is wrong. ${texts.join('; ')}.`);
+      throw invalidOperation(parsed.error.issues.map((issue) => operationError(ops, issue)));
     }
     const things = new Map(before);
-    const existing = (list: Thing['list'], id: string): Thing => {
-      const thing = things.get(keyOf(list, id));
-      if (thing === undefined) {
-        throw new StoreError('invalid_operation', `There is no ${keyOf(list, id)}.`);
-      }
-      return thing;
-    };
+    const errors: Finding[] = [];
     for (const op of parsed.data) {
-      switch (op.do) {
-        case 'add': {
-          const { list, item } = op;
-          const key = keyOf(list, item.id);
-          if (things.has(key)) {
-            throw new StoreError('invalid_operation', `There is a ${key} already.`);
-          }
-          const place = this.#nextPlace(list, things);
-          things.set(key, { list, id: item.id, place, value: item });
-          break;
-        }
-        case 'change': {
-          const thing = existing(op.list, op.id);
-          things.set(keyOf(op.list, op.id), withFields(thing, op.fields));
-          break;
-        }
-        case 'remove':
-          existing(op.list, op.id);
-          things.delete(keyOf(op.list, op.id));
-          break;
-        case 'garden':
-          things.set(GARDEN_KEY, withFields(existing(GARDEN, ''), op.fields));
-          break;
+      if (op.do === 'garden') {
+        // No operation removes it, and without a garden `#changed` does not come here.
+        const garden = things.get(GARDEN_KEY) as Thing;
+        things.set(GARDEN_KEY, withFields(garden, op.fields));
+        continue;
       }
+      const { list } = op;
+      const id = op.do === 'add' ? op.item.id : op.id;
+      const key = keyOf(list, id);
+      const thing = things.get(key);
+      if (op.do === 'add') {
+        if (thing === undefined) {
+          things.set(key, { list, id, place: this.#nextPlace(list, things), value: op.item });
+        } else {
+          errors.push({ at: key, text: 'It exists already, so it cannot be added.' });
+        }
+      } else if (thing === undefined) {
+        errors.push({ at: key, text: 'It does not exist.', missing: { list, id } });
+      } else if (op.do === 'change') {
+        things.set(key, withFields(thing, op.fields));
+      } else {
+        things.delete(key);
+      }
+    }
+    if (errors.length > 0) {
+      throw invalidOperation(errors);
     }
     return things;
   }
@@ -481,7 +496,7 @@ class SqliteStore implements Store {
     before: Things,
     after: Things,
     change: Pick<Change, 'who' | 'via' | 'summary'> & { whole: boolean; undoes?: number },
-  ): Change {
+  ): Pick<ChangeResult, 'change' | 'touched'> {
     const { who, via, summary, whole, undoes = null } = change;
     const number = this.#lastNumber() + 1;
     const at = new Date().toISOString();
@@ -495,11 +510,13 @@ class SqliteStore implements Store {
     const touch = this.#database.prepare('INSERT INTO touched VALUES (?, ?, ?, ?, ?, ?, ?)');
     const put = this.#database.prepare('INSERT OR REPLACE INTO things VALUES (?, ?, ?, ?)');
     const remove = this.#database.prepare('DELETE FROM things WHERE list = ? AND id = ?');
+    let touched = 0;
     for (const [key, { list, id }] of new Map([...before, ...after])) {
       const [old, now] = [before.get(key), after.get(key)];
       if (!whole && isDeepStrictEqual(old, now)) {
         continue;
       }
+      touched++;
       touch.run(number, list, id, ...columnsOf(old), ...columnsOf(now));
       if (now === undefined) {
         remove.run(list, id);
@@ -507,7 +524,10 @@ class SqliteStore implements Store {
         put.run(list, id, ...columnsOf(now));
       }
     }
-    return { number, at, who: { ...who }, via, summary, undoes, undone: null };
+    return {
+      change: { number, at, who: { ...who }, via, summary, undoes, undone: null },
+      touched,
+    };
   }
 
   // An undo that is undone gives back what it had reversed, and so on along the chain.
@@ -591,6 +611,28 @@ function checkChange(before: Garden | null, after: Garden | null): Finding[] {
   }
   const known = before === null ? [] : checkGarden(before).remarks;
   return remarks.filter((remark) => !known.some((one) => isDeepStrictEqual(one, remark)));
+}
+
+const invalidOperation = (errors: Finding[]): StoreError =>
+  new StoreError('invalid_operation', 'An operation cannot be done.', { errors });
+
+// As much of an operation as names its thing. It is of a wrong shape, so it may be anything.
+const naming = z.union([
+  z.object({ do: z.literal('garden') }).transform(() => GARDEN),
+  z.object({ list, id: z.string() }).transform((op) => keyOf(op.list, op.id)),
+  z
+    .object({ list, item: z.object({ id: z.string() }) })
+    .transform((op) => keyOf(op.list, op.item.id)),
+]);
+
+// Named by its thing where it has one, and else by its place among the operations.
+function operationError(ops: unknown[], { path, message }: z.core.$ZodIssue): Finding {
+  const [index, ...rest] = path;
+  const thing = naming.safeParse(ops[Number(index)]).data;
+  if (thing === undefined) {
+    return { at: ['operations', ...path].join('.'), text: message };
+  }
+  return { at: thing, text: rest.length === 0 ? message : `${rest.join('.')}: ${message}` };
 }
 
 function shapeError(garden: Garden, { path, message }: z.core.$ZodIssue): Finding {

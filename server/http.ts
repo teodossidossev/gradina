@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { gardenApi, sendJson, type GardenApi } from './api.ts';
+import { gardenMcp, type GardenMcp } from './mcp.ts';
 import type { Store } from './store.ts';
 import { isKnownHost, visitorOf } from './visitor.ts';
 
@@ -50,12 +51,13 @@ const HASHED = /-[A-Z0-9]{8}\.[a-z0-9]+$/;
 
 export function siteServer(options: SiteOptions): Server {
   const api = gardenApi(options);
+  const mcp = gardenMcp(options);
   // Without a `Host` Node would answer by itself, before the headers and the check of the host.
   const server = createServer({ requireHostHeader: false }, (request, response) => {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
       response.setHeader(name, value);
     }
-    answer(request, response, options, api).catch((error: unknown) => {
+    answer(request, response, options, api, mcp).catch((error: unknown) => {
       console.error(error);
       if (!response.headersSent) {
         sendJson(response, 500, { error: 'internal' });
@@ -79,6 +81,7 @@ async function answer(
   response: ServerResponse,
   { web, hosts, owners }: SiteOptions,
   api: GardenApi,
+  mcp: GardenMcp,
 ): Promise<void> {
   const visitor = isKnownHost(request.headers.host, hosts)
     ? visitorOf(request.headers, owners)
@@ -94,6 +97,10 @@ async function answer(
   }
   if (target.pathname.startsWith('/api/')) {
     await api.handle(request, response, visitor);
+    return;
+  }
+  if (target.pathname === '/mcp') {
+    await mcp.handle(request, response, visitor);
     return;
   }
   if (request.method !== 'GET' && request.method !== 'HEAD') {

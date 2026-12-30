@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Bed, Garden, Planting } from './garden.ts';
-import { eventsBetween, placesOf, stageOn, standingOn, type Place } from './season.ts';
+import {
+  countOf,
+  eventsBetween,
+  pickedBetween,
+  placesOf,
+  stageOn,
+  standingOn,
+  type Place,
+} from './season.ts';
 
 const bed: Bed = {
   id: 'round',
@@ -141,6 +149,29 @@ test('events come by day, then by kind, then in the order of the garden', () => 
       '2027-04-08 plant also-planted',
       '2027-04-08 harvest picked',
       '2027-04-08 clear cleared',
+    ],
+  );
+});
+
+test('a planting is picked in every period that shares a day with its harvest', () => {
+  const garden = gardenOf([tomatoes, { ...tomatoes, id: 'not-picked', harvest: null }]);
+  const idsIn = (from: string, to: string) => pickedBetween(garden, from, to).map(({ id }) => id);
+  assert.deepEqual(idsIn('2027-06-01', '2027-06-19'), []);
+  assert.deepEqual(idsIn('2027-06-01', '2027-06-20'), ['tomatoes']);
+  assert.deepEqual(idsIn('2027-07-01', '2027-07-07'), ['tomatoes']);
+  assert.deepEqual(idsIn('2027-09-15', '2027-09-30'), ['tomatoes']);
+  assert.deepEqual(idsIn('2027-09-16', '2027-09-30'), []);
+});
+
+test('as many seedlings are sown as are raised, and later only the plants of the bed count', () => {
+  const events = eventsBetween(gardenOf([tomatoes]), '2027-02-10', '2027-09-30');
+  assert.deepEqual(
+    events.map((event) => [event.kind, countOf(event)]),
+    [
+      ['sow_seedlings', 8],
+      ['plant', 5],
+      ['harvest', 5],
+      ['clear', 5],
     ],
   );
 });

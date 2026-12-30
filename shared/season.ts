@@ -64,6 +64,17 @@ export function eventsBetween(garden: Garden, from: Day, to: Day): GardenEvent[]
   ).sort((one, other) => (one.day < other.day ? -1 : one.day > other.day ? 1 : 0));
 }
 
+// How many plants an event is about: more seedlings are often raised than are planted.
+export function countOf({ kind, planting }: GardenEvent): number {
+  return (kind === 'sow_seedlings' ? planting.seedlings?.count : undefined) ?? planting.count;
+}
+
+export function pickedBetween(garden: Garden, from: Day, to: Day): Planting[] {
+  return garden.plantings.filter(
+    ({ harvest }) => harvest !== null && harvest.from <= to && harvest.to >= from,
+  );
+}
+
 function dayOf(kind: EventKind, planting: Planting): Day | null {
   switch (kind) {
     case 'sow_seedlings':

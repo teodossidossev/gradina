@@ -84,7 +84,7 @@ test('the pages open only under a known name and for a visitor with a name', asy
 });
 
 test('every answer tells the browser to trust only the own site', async () => {
-  for (const path of ['/', '/main-ABCD1234.js', '/no.js', '/api/health', '/api/none']) {
+  for (const path of ['/', '/main-ABCD1234.js', '/no.js', '/api/health', '/api/none', '/mcp']) {
     const { headers } = await fetch(address + path);
     assert.equal(headers.get('x-content-type-options'), 'nosniff', path);
     assert.equal(headers.get('referrer-policy'), 'same-origin', path);
