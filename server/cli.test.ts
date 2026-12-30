@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,10 @@ import type { Garden } from '../shared/garden.ts';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 const SAMPLE = fileURLToPath(new URL('../samples/garden.json', import.meta.url));
-const USAGE = 'Usage: npm run garden -- check <file>\n';
+const USAGE = `Usage: npm run garden -- check <file>
+       npm run garden -- import <file> [--replace]
+       npm run garden -- export [<file>]
+`;
 
 let folder: string;
 let sample: string;
@@ -28,6 +32,18 @@ function garden(...args: string[]) {
     encoding: 'utf8',
   });
   return { status, stdout, stderr };
+}
+
+// The commands that open the store, each test with a data folder of its own. Node 24 may warn that
+// `node:sqlite` is new, which is not what the command says.
+function commandsWith(data: string) {
+  return (...args: string[]) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, GRADINA_DATA: data, NODE_NO_WARNINGS: '1' },
+    });
+    return { status, stdout, stderr };
+  };
 }
 
 async function fileOf(name: string, text: string): Promise<string> {
@@ -122,8 +138,107 @@ test('a document that is no garden at all is told in one line', async () => {
   assert.match(stderr, /^the document: .*expected object.*\n$/);
 });
 
-test('a missing or unknown command and a missing file name print the usage', () => {
-  for (const args of [[], ['chekc', SAMPLE], ['check']]) {
-    assert.deepEqual(garden(...args), { status: 2, stdout: '', stderr: USAGE }, args.join(' '));
+test('a wrong call prints the usage and does not open the data', () => {
+  const data = join(folder, 'wrong-call');
+  const run = commandsWith(data);
+  for (const args of [
+    [],
+    ['chekc', SAMPLE],
+    ['check'],
+    ['import'],
+    ['import', '--replace'],
+    ['import', SAMPLE, '--force'],
+    ['import', SAMPLE, '--replace', '--replace'],
+    ['import', SAMPLE, SAMPLE],
+    ['export', '--replace'],
+    ['export', 'one.json', 'two.json'],
+  ]) {
+    assert.deepEqual(run(...args), { status: 2, stdout: '', stderr: USAGE }, args.join(' '));
   }
+  assert.equal(existsSync(data), false);
+});
+
+test('an imported garden is exported as the same document', async () => {
+  const run = commandsWith(join(folder, 'round-trip'));
+  assert.deepEqual(run('import', SAMPLE), {
+    status: 0,
+    stdout: 'No errors, no remarks\nImported as change 1\n',
+    stderr: '',
+  });
+
+  const printed = run('export');
+  assert.equal(printed.status, 0);
+  assert.equal(printed.stderr, '');
+  assert.equal(printed.stdout, `${JSON.stringify(JSON.parse(sample), null, 2)}\n`);
+
+  const file = join(folder, 'exported.json');
+  assert.deepEqual(run('export', file), { status: 0, stdout: '', stderr: '' });
+  assert.equal(await readFile(file, 'utf8'), printed.stdout);
+  assert.deepEqual(run('import', file), {
+    status: 1,
+    stdout: 'No errors, no remarks\n',
+    stderr: 'This garden is stored already.\n',
+  });
+});
+
+test('another garden needs --replace to take the place of the stored one', async () => {
+  const run = commandsWith(join(folder, 'replace'));
+  run('import', SAMPLE);
+  const file = await fileOf(
+    'other.json',
+    changed((copy) => {
+      copy.name = 'Друга градина';
+    }),
+  );
+  assert.deepEqual(run('import', file), {
+    status: 1,
+    stdout: 'No errors, no remarks\n',
+    stderr:
+      'There is a garden already. Add --replace to put this one in its place; the change can be undone.\n',
+  });
+  assert.equal((JSON.parse(run('export').stdout) as Garden).name, 'Примерна градина');
+  assert.deepEqual(run('import', file, '--replace'), {
+    status: 0,
+    stdout: 'No errors, no remarks\nImported as change 2\n',
+    stderr: '',
+  });
+  assert.equal((JSON.parse(run('export').stdout) as Garden).name, 'Друга градина');
+});
+
+test('a file with errors is not imported, and without a garden there is nothing to export', async () => {
+  const run = commandsWith(join(folder, 'errors'));
+  const file = await fileOf(
+    'wrong.json',
+    changed(({ frost }) => {
+      Object.assign(frost ?? {}, { until: '11-01' });
+    }),
+  );
+  const { status, stdout, stderr } = run('import', file);
+  assert.equal(status, 1);
+  assert.match(stdout, /^error garden\/frost: .+\n1 error, no remarks\n$/);
+  assert.equal(stderr, '');
+  assert.deepEqual(run('export'), {
+    status: 1,
+    stdout: '',
+    stderr: 'There is no garden yet.\n',
+  });
+});
+
+test('an export never writes over a file', async () => {
+  const run = commandsWith(join(folder, 'over'));
+  run('import', SAMPLE);
+  const file = await fileOf('mine.json', 'mine');
+  assert.deepEqual(run('export', file), {
+    status: 1,
+    stdout: '',
+    stderr: `${file}: the file exists already\n`,
+  });
+  assert.equal(await readFile(file, 'utf8'), 'mine');
+});
+
+test('a data folder that cannot be used is told in one line', () => {
+  const { status, stdout, stderr } = commandsWith('data')('export');
+  assert.equal(status, 1);
+  assert.equal(stdout, '');
+  assert.match(stderr, /^GRADINA_DATA .+\n$/);
 });

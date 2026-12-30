@@ -1,11 +1,37 @@
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
+import { gardenApi, sendJson, type GardenApi } from './api.ts';
+import type { Store } from './store.ts';
+import { isKnownHost, visitorOf } from './visitor.ts';
 
 export interface SiteOptions {
   // The folder with the built site.
   web: string;
+  store: Store;
+  // Further host names under which the site is opened.
+  hosts: string[];
+  // The Tailscale logins that may change the garden.
+  owners: string[];
 }
+
+const SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'same-origin',
+  'content-security-policy': [
+    "default-src 'self'",
+    "script-src 'self'",
+    // The build switches on its stylesheet from inside the page, and these are the hashes of its two
+    // ways: a script (the present one) and `onload="this.media='all'"`.
+    "script-src-elem 'self' 'sha256-LMY6wYoFV9I4wWzxaq1N/dTpl4iurQktw706UCHK3vM='",
+    "script-src-attr 'unsafe-hashes' 'sha256-MhtPZXr7+LpJUY5qtMutB+qWfQtMaPccfe7QXtCcEYc='",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; '),
+};
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.css': 'text/css; charset=utf-8',
@@ -22,9 +48,14 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
 // `main-K3J2H1G4.js`: the name changes with the content, so a browser may keep the file.
 const HASHED = /-[A-Z0-9]{8}\.[a-z0-9]+$/;
 
-export function siteServer({ web }: SiteOptions): Server {
-  return createServer((request, response) => {
-    answer(request, response, web).catch((error: unknown) => {
+export function siteServer(options: SiteOptions): Server {
+  const api = gardenApi(options);
+  // Without a `Host` Node would answer by itself, before the headers and the check of the host.
+  const server = createServer({ requireHostHeader: false }, (request, response) => {
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+      response.setHeader(name, value);
+    }
+    answer(request, response, options, api).catch((error: unknown) => {
       console.error(error);
       if (!response.headersSent) {
         sendJson(response, 500, { error: 'internal' });
@@ -33,28 +64,40 @@ export function siteServer({ web }: SiteOptions): Server {
       }
     });
   });
+  const close = server.close.bind(server);
+  // The `close` event comes only after every connection has ended, and an open line of the API never
+  // ends by itself.
+  server.close = (callback) => {
+    api.close();
+    return close(callback);
+  };
+  return server;
 }
 
 async function answer(
   request: IncomingMessage,
   response: ServerResponse,
-  web: string,
+  { web, hosts, owners }: SiteOptions,
+  api: GardenApi,
 ): Promise<void> {
+  const visitor = isKnownHost(request.headers.host, hosts)
+    ? visitorOf(request.headers, owners)
+    : null;
+  if (visitor === null) {
+    sendJson(response, 403, { error: 'forbidden' });
+    return;
+  }
   const target = URL.parse(request.url ?? '/', 'http://localhost');
   if (target === null) {
     sendJson(response, 400, { error: 'bad_request' });
     return;
   }
+  if (target.pathname.startsWith('/api/')) {
+    await api.handle(request, response, visitor);
+    return;
+  }
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     sendJson(response, 405, { error: 'method_not_allowed' });
-    return;
-  }
-  if (target.pathname === '/api/health') {
-    sendJson(response, 200, { ok: true });
-    return;
-  }
-  if (target.pathname.startsWith('/api/')) {
-    sendJson(response, 404, { error: 'not_found' });
     return;
   }
   await sendPage(response, web, target.pathname);
@@ -71,7 +114,6 @@ async function sendPage(response: ServerResponse, web: string, pathname: string)
   response.writeHead(200, {
     'content-type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream',
     'cache-control': HASHED.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache',
-    'x-content-type-options': 'nosniff',
   });
   response.end(body);
 }
@@ -97,12 +139,4 @@ async function readOrNull(path: string): Promise<Buffer | null> {
     }
     throw error;
   }
-}
-
-function sendJson(response: ServerResponse, status: number, body: unknown): void {
-  response.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  });
-  response.end(JSON.stringify(body));
 }

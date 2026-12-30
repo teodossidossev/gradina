@@ -9,6 +9,9 @@ const port = 8799;
 // Chrome does not start when it cannot write its settings, as in a sandbox with a read-only home.
 const settings = mkdtempSync(join(tmpdir(), 'gradina-chrome-'));
 
+// A folder of its own, so that the tests never open the garden of whoever runs them.
+const data = mkdtempSync(join(tmpdir(), 'gradina-data-'));
+
 export default defineConfig({
   testDir: 'e2e',
   fullyParallel: true,
@@ -23,8 +26,8 @@ export default defineConfig({
     },
   },
   webServer: {
-    command: 'node server/main.ts',
-    env: { GRADINA_PORT: String(port) },
+    command: 'node server/cli.ts import samples/garden.json && node server/main.ts',
+    env: { GRADINA_PORT: String(port), GRADINA_DATA: data },
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
   },

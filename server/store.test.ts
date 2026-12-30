@@ -1,0 +1,442 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, test } from 'node:test';
+import type { Bed, Garden, Planting } from '../shared/garden.ts';
+import { openStore, StoreError, type Actor, type Operation, type Store } from './store.ts';
+
+const SAMPLE = JSON.parse(
+  readFileSync(new URL('../samples/garden.json', import.meta.url), 'utf8'),
+) as Garden;
+
+const WHO = { login: null, name: 'този компютър' };
+const OWNER: Actor = { who: { login: 'owner@example.com', name: 'Owner' }, via: 'mcp' };
+const VISITOR: Actor = { who: { login: 'other@example.com', name: 'Other' }, via: 'site' };
+
+const TO_ROUND_EAST: Operation = {
+  do: 'change',
+  list: 'plantings',
+  id: 'thyme',
+  fields: { bed: 'round-east' },
+};
+
+let parent: string;
+let folder: string;
+let store: Store;
+
+beforeEach(() => {
+  parent = mkdtempSync(join(tmpdir(), 'gradina-'));
+  folder = join(parent, 'data');
+  store = openStore(folder);
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(parent, { recursive: true });
+});
+
+const importSample = () => store.importGarden(SAMPLE, { who: WHO, replace: false });
+
+const change = (...ops: Operation[]) => store.change(ops, { ...OWNER, summary: 'Промяна.' });
+
+function refusal(action: () => unknown): StoreError {
+  try {
+    action();
+  } catch (error) {
+    assert.ok(error instanceof StoreError, String(error));
+    return error;
+  }
+  return assert.fail('nothing was refused');
+}
+
+// What a refused write must leave as it was.
+const everything = () => ({ ...store.read(), changes: store.changes(100) });
+
+function planting(id: string): Planting | undefined {
+  return store.read().garden?.plantings.find((one) => one.id === id);
+}
+
+test('before the first import there is no garden to read or to change', () => {
+  assert.deepEqual(store.read(), { garden: null, version: 0 });
+  assert.deepEqual(store.changes(100), []);
+  assert.equal(refusal(() => change(TO_ROUND_EAST)).code, 'no_garden');
+});
+
+test('an imported garden is read as it was, and the import is the first change', () => {
+  const { change, remarks } = importSample();
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1 });
+  assert.deepEqual(remarks, []);
+  assert.deepEqual(store.changes(100), [change]);
+  const { at, ...rest } = change;
+  assert.equal(new Date(at).toISOString(), at);
+  assert.deepEqual(rest, {
+    number: 1,
+    who: WHO,
+    via: 'import',
+    summary: 'Внесена е градина от файл.',
+    undoes: null,
+    undone: null,
+  });
+});
+
+test('a second import has to say that it replaces the garden, and the same garden is no change', () => {
+  importSample();
+  const other = { ...SAMPLE, name: 'Друга градина', plantings: [] };
+  const before = everything();
+  assert.equal(
+    refusal(() => store.importGarden(other, { who: WHO, replace: false })).code,
+    'garden_exists',
+  );
+  for (const replace of [false, true]) {
+    assert.equal(
+      refusal(() => store.importGarden(SAMPLE, { who: WHO, replace })).code,
+      'no_change',
+    );
+  }
+  assert.deepEqual(everything(), before);
+  assert.equal(store.importGarden(other, { who: WHO, replace: true }).change.number, 2);
+  assert.deepEqual(store.read(), { garden: other, version: 2 });
+});
+
+test('a garden with errors is not imported', () => {
+  const [bed] = SAMPLE.beds;
+  const twice = { ...SAMPLE, beds: [...SAMPLE.beds, bed as Bed] };
+  const { code, errors } = refusal(() => store.importGarden(twice, { who: WHO, replace: false }));
+  assert.equal(code, 'breaks_rules');
+  assert.deepEqual(
+    errors.map(({ at }) => at),
+    ['beds/greenhouse-west'],
+  );
+  assert.deepEqual(store.read(), { garden: null, version: 0 });
+});
+
+test('one change adds, changes and removes, and what is added comes last', () => {
+  importSample();
+  const crate = { ...(SAMPLE.beds.at(-1) as Bed), id: 'crate-3', name: 'Каса 3', x: 720 };
+  const result = change(
+    { do: 'add', list: 'beds', item: crate },
+    { do: 'change', list: 'plantings', id: 'cut-lettuce', fields: { bed: 'crate-3', note: '' } },
+    { do: 'remove', list: 'beds', id: 'crate-2' },
+    { do: 'garden', fields: { name: 'Нова градина', frost: null } },
+  );
+  assert.deepEqual(result.change.who, OWNER.who);
+  assert.equal(result.change.via, 'mcp');
+  assert.equal(result.change.summary, 'Промяна.');
+  assert.deepEqual(store.read(), {
+    version: 2,
+    garden: {
+      ...SAMPLE,
+      name: 'Нова градина',
+      frost: null,
+      beds: [...SAMPLE.beds.slice(0, -1), crate],
+      plantings: SAMPLE.plantings.map((one) =>
+        one.id === 'cut-lettuce' ? { ...one, bed: 'crate-3', note: '' } : one,
+      ),
+    },
+  });
+});
+
+test('a change with one wrong operation writes nothing', () => {
+  importSample();
+  const before = everything();
+  const wrong: Operation[] = [
+    { do: 'remove', list: 'plantings', id: 'no-such' },
+    { do: 'change', list: 'beds', id: 'no-such', fields: { note: '' } },
+    { do: 'add', list: 'crops', item: SAMPLE.crops[0] as Garden['crops'][number] },
+    { do: 'change', list: 'beds', id: 'crate-1', fields: { id: 'crate-9' } as object },
+    { do: 'remove', list: 'fields', id: 'crate-1' } as unknown as Operation,
+    { do: 'garden', fields: { beds: [] } as object },
+    { do: 'move', list: 'beds', id: 'crate-1' } as unknown as Operation,
+  ];
+  for (const operation of wrong) {
+    const { code } = refusal(() => change(TO_ROUND_EAST, operation));
+    assert.equal(code, 'invalid_operation', JSON.stringify(operation));
+  }
+  assert.deepEqual(everything(), before);
+});
+
+test('a change that breaks a rule or the shape is refused with what is wrong', () => {
+  importSample();
+  const before = everything();
+  const rule = refusal(() => change({ do: 'remove', list: 'beds', id: 'crate-1' }));
+  assert.equal(rule.code, 'breaks_rules');
+  assert.deepEqual(
+    rule.errors.map(({ at }) => at),
+    ['plantings/green-onions'],
+  );
+  const shape = refusal(() =>
+    change(
+      { do: 'change', list: 'plantings', id: 'thyme', fields: { from: '2027-02-30' } },
+      { do: 'garden', fields: { name: '' } },
+    ),
+  );
+  assert.equal(shape.code, 'breaks_rules');
+  assert.deepEqual(shape.errors.map(({ at }) => at).sort(), ['garden/name', 'plantings/thyme']);
+  assert.match(
+    shape.errors.find(({ at }) => at === 'plantings/thyme')?.text ?? '',
+    /^from: expected a day that exists/,
+  );
+  assert.deepEqual(everything(), before);
+});
+
+test('a number that JSON cannot hold is refused and does not clear the yield', () => {
+  importSample();
+  const before = everything();
+  for (const yieldKg of [NaN, Infinity]) {
+    const { code, errors } = refusal(() =>
+      change({ do: 'change', list: 'plantings', id: 'thyme', fields: { yieldKg } }),
+    );
+    assert.equal(code, 'breaks_rules');
+    assert.deepEqual(
+      errors.map(({ at }) => at),
+      ['plantings/thyme'],
+    );
+    assert.match(errors[0]?.text ?? '', /^yieldKg: /);
+  }
+  assert.deepEqual(everything(), before);
+});
+
+test('a garden that would be stored in a wrong shape is refused, though it was given in a right one', () => {
+  // JSON leaves out what an object inherits, so this one is stored without its fields.
+  const area = Object.create(SAMPLE.area) as Garden['area'];
+  const imported = refusal(() =>
+    store.importGarden({ ...SAMPLE, area }, { who: WHO, replace: false }),
+  );
+  assert.equal(imported.code, 'breaks_rules');
+  assert.deepEqual(store.read(), { garden: null, version: 0 });
+
+  importSample();
+  const before = everything();
+  const changed = refusal(() => change({ do: 'garden', fields: { area } }));
+  assert.equal(changed.code, 'breaks_rules');
+  assert.deepEqual(everything(), before);
+});
+
+test('operations that alter nothing are refused', () => {
+  importSample();
+  const back = { ...TO_ROUND_EAST, fields: { bed: 'round-west' } } as Operation;
+  const last = SAMPLE.plantings.at(-1) as Planting;
+  for (const ops of [
+    [],
+    [back],
+    [TO_ROUND_EAST, back],
+    [
+      { do: 'remove', list: 'plantings', id: last.id },
+      { do: 'add', list: 'plantings', item: last },
+    ],
+  ] satisfies Operation[][]) {
+    assert.equal(refusal(() => change(...ops)).code, 'no_change', JSON.stringify(ops));
+  }
+  assert.equal(store.read().version, 1);
+});
+
+test('a change answers only with the remarks that were not there before', () => {
+  importSample();
+  const first = change({ do: 'change', list: 'beds', id: 'greenhouse-west', fields: { x: 10 } });
+  assert.deepEqual(
+    first.remarks.map(({ at }) => at),
+    ['beds/greenhouse-west'],
+  );
+  const second = change({ do: 'change', list: 'beds', id: 'greenhouse-east', fields: { x: 270 } });
+  assert.deepEqual(
+    second.remarks.map(({ at }) => at),
+    ['beds/greenhouse-east'],
+  );
+});
+
+test('an undo puts back what was before, and can be undone', () => {
+  importSample();
+  change(TO_ROUND_EAST);
+  const undo = store.undo(2, VISITOR).change;
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 3 });
+  assert.equal(undo.summary, 'Върната е промяна 2.');
+  assert.equal(undo.via, 'site');
+  assert.deepEqual(undo.who, VISITOR.who);
+  assert.deepEqual(
+    store.changes(100).map(({ number, undoes, undone }) => ({ number, undoes, undone })),
+    [
+      { number: 3, undoes: 2, undone: null },
+      { number: 2, undoes: null, undone: 3 },
+      { number: 1, undoes: null, undone: null },
+    ],
+  );
+
+  assert.equal(store.undo(3, VISITOR).change.number, 4);
+  assert.equal(planting('thyme')?.bed, 'round-east');
+  assert.deepEqual(
+    store.changes(3).map(({ number, undoes, undone }) => ({ number, undoes, undone })),
+    [
+      { number: 4, undoes: 3, undone: null },
+      { number: 3, undoes: 2, undone: 4 },
+      { number: 2, undoes: null, undone: null },
+    ],
+  );
+});
+
+test('a chain of undos says of each change what reverses it now', () => {
+  importSample();
+  change(TO_ROUND_EAST);
+  store.undo(2, VISITOR);
+  store.undo(3, VISITOR);
+  store.undo(4, VISITOR);
+  assert.deepEqual(store.read().garden, SAMPLE);
+  // The undo 3 is in force again, because 5 took back what had taken it back.
+  assert.deepEqual(
+    store.changes(4).map(({ number, undone }) => [number, undone]),
+    [
+      [5, null],
+      [4, 5],
+      [3, null],
+      [2, 3],
+    ],
+  );
+  assert.equal(refusal(() => store.undo(2, VISITOR)).code, 'already_undone');
+});
+
+test('an undone removal comes back to its old place', () => {
+  importSample();
+  const last = SAMPLE.plantings.at(-1) as Planting;
+  change({ do: 'remove', list: 'plantings', id: last.id });
+  change({ do: 'add', list: 'plantings', item: { ...last, id: 'more-lettuce' } });
+  store.undo(2, VISITOR);
+  assert.deepEqual(
+    store
+      .read()
+      .garden?.plantings.slice(-2)
+      .map(({ id }) => id),
+    [last.id, 'more-lettuce'],
+  );
+});
+
+test('an undo is refused when the same thing has changed since, and names those changes', () => {
+  importSample();
+  change(TO_ROUND_EAST);
+  change({ do: 'garden', fields: { name: 'Друго име' } });
+  change({ do: 'change', list: 'plantings', id: 'thyme', fields: { note: 'Полива се рядко.' } });
+  change({ do: 'change', list: 'plantings', id: 'thyme', fields: { note: '' } });
+  const before = everything();
+  const { code, later } = refusal(() => store.undo(2, VISITOR));
+  assert.equal(code, 'changed_since');
+  assert.deepEqual(later, [5, 4]);
+  assert.deepEqual(everything(), before);
+  // Nobody touched the name since.
+  store.undo(3, VISITOR);
+  assert.equal(store.read().garden?.name, SAMPLE.name);
+});
+
+test('a later change that is undone does not count, but its undo does', () => {
+  importSample();
+  change(TO_ROUND_EAST);
+  change({ do: 'change', list: 'plantings', id: 'thyme', fields: { note: '' } });
+  store.undo(3, VISITOR);
+  assert.deepEqual(refusal(() => store.undo(2, VISITOR)).later, [4]);
+});
+
+test('an undo is refused for an unknown change, a second time and against a rule', () => {
+  importSample();
+  assert.equal(refusal(() => store.undo(7, VISITOR)).code, 'not_found');
+
+  const crate = { ...(SAMPLE.beds.at(-1) as Bed), id: 'crate-3', x: 720 };
+  change({ do: 'add', list: 'beds', item: crate });
+  change({ do: 'change', list: 'plantings', id: 'cut-lettuce', fields: { bed: 'crate-3' } });
+  const { code, errors, later } = refusal(() => store.undo(2, VISITOR));
+  assert.equal(code, 'breaks_rules');
+  assert.deepEqual(
+    errors.map(({ at }) => at),
+    ['plantings/cut-lettuce'],
+  );
+  assert.deepEqual(later, []);
+
+  store.undo(3, VISITOR);
+  assert.equal(refusal(() => store.undo(3, VISITOR)).code, 'already_undone');
+});
+
+test('the undo of the first import leaves no garden, and its undo brings the garden back', () => {
+  importSample();
+  assert.deepEqual(store.undo(1, VISITOR).remarks, []);
+  assert.deepEqual(store.read(), { garden: null, version: 2 });
+  assert.equal(refusal(() => change(TO_ROUND_EAST)).code, 'no_garden');
+  store.undo(2, VISITOR);
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 3 });
+});
+
+test('an import touches the whole garden, also what it leaves out or as it was', () => {
+  importSample();
+  change({ do: 'garden', fields: { name: 'Друго име' } });
+  const other = { ...SAMPLE, plantings: SAMPLE.plantings.slice(1) };
+  store.importGarden(other, { who: WHO, replace: true });
+  assert.deepEqual(refusal(() => store.undo(2, VISITOR)).later, [3]);
+
+  change({ do: 'add', list: 'plantings', item: SAMPLE.plantings[0] as Planting });
+  assert.deepEqual(refusal(() => store.undo(3, VISITOR)).later, [4]);
+  assert.deepEqual(refusal(() => store.undo(1, VISITOR)).later, [4, 3, 2]);
+});
+
+test('two open stores see the changes of each other', () => {
+  importSample();
+  const other = openStore(folder);
+  try {
+    const seen = other.dataVersion();
+    assert.equal(other.dataVersion(), seen);
+    change(TO_ROUND_EAST);
+    assert.notEqual(other.dataVersion(), seen);
+    assert.deepEqual(other.read(), store.read());
+    assert.equal(other.undo(2, VISITOR).change.number, 3);
+    assert.deepEqual(store.read(), { garden: SAMPLE, version: 3 });
+  } finally {
+    other.close();
+  }
+});
+
+test('a new file that another process is writing just now is waited for', async () => {
+  const busy = join(parent, 'busy');
+  mkdirSync(busy);
+  const other = spawn(process.execPath, [
+    '--eval',
+    `const { DatabaseSync } = require('node:sqlite');
+     const database = new DatabaseSync(process.argv[1]);
+     database.exec('BEGIN IMMEDIATE; CREATE TABLE other (id INTEGER)');
+     console.log('writing');
+     setTimeout(() => database.exec('COMMIT'), 300);`,
+    join(busy, 'garden.sqlite'),
+  ]);
+  await once(other.stdout, 'data');
+  const waiting = openStore(busy);
+  assert.deepEqual(waiting.read(), { garden: null, version: 0 });
+  waiting.close();
+});
+
+test('the garden is still there after the file is closed and opened again', () => {
+  importSample();
+  change(TO_ROUND_EAST);
+  const before = everything();
+  store.close();
+  store = openStore(folder);
+  assert.deepEqual(everything(), before);
+});
+
+test('a missing folder is made for its owner alone, and one that exists stays as it is', () => {
+  assert.equal(statSync(folder).mode & 0o777, 0o700);
+  store.close();
+  chmodSync(folder, 0o750);
+  store = openStore(folder);
+  assert.equal(statSync(folder).mode & 0o777, 0o750);
+});
+
+test('a file of a newer site is refused with its name and version', () => {
+  const newer = join(parent, 'newer');
+  openStore(newer).close();
+  const file = join(newer, 'garden.sqlite');
+  const database = new DatabaseSync(file);
+  database.exec('PRAGMA user_version = 2');
+  database.close();
+  assert.throws(
+    () => openStore(newer),
+    (error: Error) =>
+      !(error instanceof StoreError) && error.message.includes(file) && /\b2\b/.test(error.message),
+  );
+});

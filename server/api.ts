@@ -1,0 +1,232 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { StoreError, type Change, type Store } from './store.ts';
+import { mayChange, type Visitor } from './visitor.ts';
+
+export interface GardenApi {
+  // Answers every address under `/api/`, for a visitor whose host is known already.
+  handle(request: IncomingMessage, response: ServerResponse, visitor: Visitor): Promise<void>;
+  // Ends the open lines of `/api/events`.
+  close(): void;
+}
+
+const CHANGES_SHOWN = 100;
+const MAX_BODY_BYTES = 1024 * 1024;
+const POLL_MS = 1000;
+const COMMENT_MS = 25_000;
+
+// Why an undo is refused, as the pages show it.
+const REFUSALS: Partial<Record<StoreError['code'], string>> = {
+  already_undone: 'Тази промяна вече е върната.',
+  changed_since: 'След тази промяна същото е променяно пак, затова тя не може да се върне.',
+  breaks_rules: 'Ако върнеш тази промяна, в градината ще има грешки.',
+};
+
+export function gardenApi({ store }: { store: Store }): GardenApi {
+  const listeners = listenersOf(store);
+
+  async function handle(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+  ): Promise<void> {
+    const { pathname } = new URL(request.url ?? '/', 'http://localhost');
+    // Node leaves the body out of the answer to a HEAD.
+    const method = request.method === 'HEAD' ? 'GET' : request.method;
+    const undo = /^\/api\/changes\/([^/]+)\/undo$/.exec(pathname);
+    if (method === 'POST' && undo !== null) {
+      await answerUndo(request, response, visitor, String(undo[1]));
+    } else if (method === 'GET' && pathname === '/api/health') {
+      sendJson(response, 200, { ok: true });
+    } else if (method === 'GET' && pathname === '/api/garden') {
+      const { garden, version } = store.read();
+      const { name, owner } = visitor;
+      if (garden === null) {
+        sendJson(response, 404, { error: 'no_garden' });
+      } else {
+        sendJson(response, 200, { garden, version, visitor: { name, owner } });
+      }
+    } else if (method === 'GET' && pathname === '/api/changes') {
+      sendJson(response, 200, { changes: store.changes(CHANGES_SHOWN) });
+    } else if (request.method === 'GET' && pathname === '/api/events') {
+      listeners.add(response);
+    } else {
+      sendJson(response, 404, { error: 'not_found' });
+    }
+  }
+
+  async function answerUndo(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+    number: string,
+  ): Promise<void> {
+    if (!mayChange(request.headers, visitor)) {
+      sendJson(response, 403, { error: 'forbidden' });
+      return;
+    }
+    const body = await readBody(request);
+    if (body === null) {
+      sendJson(response, 413, { error: 'too_large' });
+      return;
+    }
+    if (!isJson(body)) {
+      sendJson(response, 400, { error: 'bad_request' });
+      return;
+    }
+    if (!/^[1-9]\d*$/.test(number)) {
+      sendJson(response, 404, { error: 'not_found' });
+      return;
+    }
+    let change: Change;
+    try {
+      const { login, name } = visitor;
+      ({ change } = store.undo(Number(number), { who: { login, name }, via: 'site' }));
+    } catch (error) {
+      sendRefusal(response, error);
+      return;
+    }
+    sendJson(response, 200, change);
+  }
+
+  return { handle, close: () => listeners.close() };
+}
+
+export function sendJson(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  response.end(JSON.stringify(body));
+}
+
+function sendRefusal(response: ServerResponse, error: unknown): void {
+  if (error instanceof StoreError) {
+    const { code, later } = error;
+    const text = REFUSALS[code];
+    if (code === 'not_found') {
+      sendJson(response, 404, { error: code });
+      return;
+    }
+    if (text !== undefined) {
+      sendJson(response, 409, { error: code, text, later });
+      return;
+    }
+  }
+  throw error;
+}
+
+// Null when it is too large. It is read to its end all the same: a browser that is still sending
+// would see a broken connection instead of the answer.
+async function readBody(request: IncomingMessage): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size <= MAX_BODY_BYTES) {
+      chunks.push(chunk);
+    }
+  }
+  return size <= MAX_BODY_BYTES ? Buffer.concat(chunks).toString() : null;
+}
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The pages that wait for changes. The store tells of its own, and is asked for those of another
+// process only while there is such a page.
+function listenersOf(store: Store) {
+  const open = new Set<ServerResponse>();
+  let stop = (): void => undefined;
+  let closed = false;
+  let dataVersion = 0;
+  // The last change that the open lines know of.
+  let told = 0;
+
+  const lastNumber = (): number => store.changes(1)[0]?.number ?? 0;
+
+  const send = (text: string): void => {
+    for (const response of open) {
+      response.write(`${text}\n\n`);
+    }
+  };
+
+  // The numbers have no gaps, so those between are changes of another process not told yet.
+  const tellUpTo = (last: number): void => {
+    while (told < last) {
+      told++;
+      send(`event: change\ndata: ${JSON.stringify({ version: told })}`);
+    }
+  };
+
+  const poll = (): void => {
+    try {
+      const now = store.dataVersion();
+      if (now !== dataVersion) {
+        tellUpTo(lastNumber());
+        // Only now, so that a failed read is tried again.
+        dataVersion = now;
+      }
+    } catch (error) {
+      // Nobody waits for this timer, so its error would end the server.
+      console.error(error);
+    }
+  };
+
+  const start = (): void => {
+    dataVersion = store.dataVersion();
+    told = lastNumber();
+    const timers = [
+      setInterval(poll, POLL_MS),
+      setInterval(() => send(': still here'), COMMENT_MS),
+    ];
+    const endOwn = store.onChange(tellUpTo);
+    stop = () => {
+      timers.forEach((timer) => clearInterval(timer));
+      endOwn();
+    };
+  };
+
+  return {
+    add(response: ServerResponse): void {
+      if (!closed) {
+        if (open.size === 0) {
+          start();
+        } else {
+          // What was written before this line opened is for the others alone.
+          poll();
+        }
+      }
+      response.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        // Otherwise the connection outlives the line and holds up the end of the server.
+        connection: 'close',
+      });
+      if (closed) {
+        response.end();
+        return;
+      }
+      response.flushHeaders();
+      open.add(response);
+      response.on('close', () => {
+        open.delete(response);
+        if (open.size === 0) {
+          stop();
+        }
+      });
+    },
+
+    close(): void {
+      closed = true;
+      stop();
+      open.forEach((response) => response.end());
+      open.clear();
+    },
+  };
+}
