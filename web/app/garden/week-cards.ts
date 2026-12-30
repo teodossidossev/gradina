@@ -55,13 +55,14 @@ export class WeekCards {
 
   protected readonly events = computed(() => {
     const { from, to } = this.week();
-    return eventsBetween(this.garden(), from, to).map((event) => {
+    return eventsBetween(this.garden(), from, to).map((event, index, all) => {
       const { kind, planting, day } = event;
       const bed = this.bedNames().get(planting.bed) ?? '';
       const amount = COUNTED.includes(kind) ? `, ${countWords(countOf(event))}` : '';
       return {
         id: `${kind} ${planting.id}`,
         when: dayInYear(day, this.year()),
+        dayIsAbove: all[index - 1]?.day === day,
         what: EVENT_WORDS[kind],
         about: this.nameOf(planting) + amount,
         bed: planting.bed,
@@ -86,9 +87,10 @@ export class WeekCards {
     this.garden()
       .plantings.filter((planting) => stageOn(planting, this.day()) === 'seedling')
       .sort((one, other) => (one.from < other.from ? -1 : one.from > other.from ? 1 : 0))
-      .map((planting) => ({
+      .map((planting, index, all) => ({
         id: planting.id,
         until: `до ${dayInYear(planting.from, this.year())}`,
+        dayIsAbove: all[index - 1]?.from === planting.from,
         name: this.nameOf(planting),
         amount: countWords(planting.seedlings?.count ?? planting.count),
         bed: planting.bed,

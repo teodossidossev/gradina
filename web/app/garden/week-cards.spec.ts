@@ -29,7 +29,12 @@ async function open(day: string, plantings = garden.plantings) {
     );
   const press = (selector: string, index = 0) =>
     cards.querySelectorAll<HTMLElement>(`${selector} button`)[index]?.click();
-  return { show, textsOf, linesOf, press, chosen };
+  // What stands in the lines for the eye: a day that is only for a screen reader is not among it.
+  const daysSeen = (selector: string): string[] =>
+    [...cards.querySelectorAll(`${selector} li`)].map((one) =>
+      textsOf('.when:not(.visually-hidden)', one).join(' '),
+    );
+  return { show, textsOf, linesOf, daysSeen, press, chosen };
 }
 
 describe('„Тази седмица“', () => {
@@ -45,8 +50,8 @@ describe('„Тази седмица“', () => {
   it('tells what is done, with the number of what is sown or planted', async () => {
     const { linesOf, show } = await open('2027-04-08');
     expect(linesOf('.week')).toEqual([
-      '5 апр Освободи Маруля Пролетна роза Оранжерия запад',
-      '8 апр Разсади Домат Ранна зора, 10 бр. Оранжерия запад',
+      '5 апр Извади Маруля Пролетна роза Оранжерия запад',
+      '8 апр Засади Домат Ранна зора, 10 бр. Оранжерия запад',
     ]);
     await show('2027-02-10');
     expect(linesOf('.week')).toEqual([
@@ -77,6 +82,21 @@ describe('„Тази седмица“', () => {
     await show('2028-01-01');
     expect(textsOf('.days')).toEqual(['27 декември 2027 – 2 януари']);
     expect(textsOf('.week .when')).toEqual(['27 дек 2027', '2 ян']);
+  });
+
+  it('shows a day with two works once, and says it to a screen reader in both lines', async () => {
+    const plantings = [
+      plantingOf('early-tomatoes'),
+      { ...plantingOf('onions'), from: '2027-04-08' },
+      { ...plantingOf('thyme'), from: '2027-04-09' },
+    ];
+    const { linesOf, daysSeen } = await open('2027-04-08', plantings);
+    expect(linesOf('.week')).toEqual([
+      '8 апр Засади Домат Ранна зора, 10 бр. Оранжерия запад',
+      '8 апр Засади Лук Златна глава, 80 бр. Голямата леха',
+      '9 апр Засади Мащерка Каменна, 6 бр. Кръгла леха запад',
+    ]);
+    expect(daysSeen('.week')).toEqual(['8 апр', '', '9 апр']);
   });
 
   it('names the next work of the year when it has none itself', async () => {
@@ -127,6 +147,21 @@ describe('„Разсад вкъщи“', () => {
     ]);
     press('.seedlings', 4);
     expect(chosen).toEqual(['round-west']);
+  });
+
+  it('shows a day on which two sorts go out once, and says it in both lines', async () => {
+    const plantings = [
+      plantingOf('late-tomatoes'),
+      { ...plantingOf('peppers'), from: '2027-05-10' },
+      plantingOf('middle-tomato'),
+    ];
+    const { linesOf, daysSeen } = await open('2027-04-02', plantings);
+    expect(linesOf('.seedlings')).toEqual([
+      'до 10 май Домат Есенна жарава, 8 бр. за Оранжерия запад',
+      'до 10 май Пипер Сладък рог, 16 бр. за Оранжерия изток',
+      'до 15 май Домат Есенна жарава, 2 бр. за Кръгла леха запад',
+    ]);
+    expect(daysSeen('.seedlings')).toEqual(['до 10 май', '', 'до 15 май']);
   });
 
   it('is not there when nothing is raised', async () => {

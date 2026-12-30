@@ -5,6 +5,7 @@
   --font: 'Sofia Sans Variable', system-ui, sans-serif;
   --font-condensed: 'Sofia Sans Condensed Variable', 'Arial Narrow', system-ui, sans-serif;
 
+  /* The browser's bar on a phone has the same colour, which `index.html` repeats. */
   --paper: #fbfcf9;
   --card: #ffffff;
   --ink: #1d2b1f;
@@ -167,6 +168,14 @@
   }
 }
 
+/* A finger hits less exactly than a mouse. */
+@media (pointer: coarse) {
+  :root {
+    --control-height: 44px;
+    --control-width: 44px;
+  }
+}
+
 body {
   margin: 0;
 }
@@ -187,6 +196,19 @@ select {
 button:hover,
 select:hover {
   border-color: var(--ink-soft);
+}
+
+/* A press shows in the bed or the button itself, and two quick ones do not zoom. */
+button,
+select,
+.bed {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* A bed is an SVG group, for which browsers leave `touch-action` out, so the map has it too. */
+app-garden-map {
+  touch-action: manipulation;
 }
 
 :focus-visible {
@@ -217,6 +239,25 @@ select:hover {
 
 .link:hover {
   color: var(--ink);
+}
+
+@media (pointer: coarse) {
+  button,
+  select {
+    min-width: var(--control-width);
+  }
+
+  /* It is pressed over the height of the other buttons, but takes no more room among the text. */
+  .link {
+    position: relative;
+    min-width: 0;
+  }
+
+  .link::before {
+    position: absolute;
+    inset: calc((var(--link-height) - var(--control-height)) / 2) 0;
+    content: '';
+  }
 }
 
 /* The number of a planting, in the drawing of its bed and in the list below it. */
