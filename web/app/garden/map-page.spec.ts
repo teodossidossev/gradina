@@ -227,6 +227,40 @@ describe('MapPage', () => {
     });
   });
 
+  describe('the way to the notes', () => {
+    const wayTo = (name: string): string | null | undefined =>
+      [...page.querySelectorAll('app-site-nav a')]
+        .find((link) => link.textContent?.trim() === name)
+        ?.getAttribute('href');
+
+    it('has the day and the bed that are shown', async () => {
+      await open('/?day=2027-04-02&bed=crate-1');
+      expect(wayTo('Записки')).toBe('/notes?day=2027-04-02&bed=crate-1');
+      expect(wayTo('Карта')).toBe('/?day=2027-04-02&bed=crate-1');
+      expect(page.querySelector('app-site-nav [aria-current="page"]')?.textContent?.trim()).toBe(
+        'Карта',
+      );
+    });
+
+    it('has the day on which the map opened, and no bed when none is chosen', async () => {
+      await open('/');
+      expect(wayTo('Записки')).toBe('/notes?day=2027-06-28');
+    });
+
+    it('has a new day before the address has it', async () => {
+      await open('/?day=2027-04-02');
+      await drag(100);
+      expect(wayTo('Записки')).toBe('/notes?day=2027-04-11');
+    });
+
+    it('has only what the address says while there is no garden', async () => {
+      await openEmpty('/?bed=crate-1');
+      expect(wayTo('Записки')).toBe('/notes?bed=crate-1');
+      await answer(garden);
+      expect(wayTo('Записки')).toBe('/notes?day=2027-06-28&bed=crate-1');
+    });
+  });
+
   describe('the steps', () => {
     it('go a week back and forward and stop at the ends of the year', async () => {
       await open('/?day=2027-12-21');

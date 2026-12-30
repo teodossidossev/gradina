@@ -52,6 +52,19 @@ test('a garden with a value outside its limits is refused at that value', () => 
     ['plantings.0.to', '2027-02-29'],
     ['plantings.0.layout.kind', 'line'],
     ['plantings.0.colour', '#d64532'],
+    ['notes', null],
+    ['notes.0.id', 'План'],
+    ['notes.0.title', ''],
+    ['notes.0.year', 1999],
+    ['notes.0.year', 1999.9999999],
+    ['notes.0.year', 2027.5],
+    ['notes.0.year', 2200.0000001],
+    ['notes.0.year', 2201],
+    ['notes.0.year', NaN],
+    ['notes.0.year', Infinity],
+    ['notes.0.text', ''],
+    ['notes.0.text', 'я'.repeat(200_001)],
+    ['notes.0.link', null],
   ];
   for (const [path, value] of cases) {
     const garden: unknown = JSON.parse(SAMPLE);
@@ -63,8 +76,36 @@ test('a garden with a value outside its limits is refused at that value', () => 
     const places = issues.map((issue) =>
       [...issue.path, ...(issue.code === 'unrecognized_keys' ? issue.keys : [])].join('.'),
     );
-    assert.deepEqual(places, [path], `${path} = ${JSON.stringify(value)}`);
+    assert.deepEqual(places, [path], `${path} = ${String(value).slice(0, 20)}`);
   }
+});
+
+test('a note is as long and as far away in time as its limits allow', () => {
+  const note = { id: 'plan', title: 'План' };
+  const notes = [
+    { ...note, year: 2000, text: '#' },
+    { ...note, id: 'last', year: 2200, text: 'я'.repeat(200_000) },
+  ];
+  const garden = gardenSchema.parse({ ...JSON.parse(SAMPLE), notes });
+  assert.deepEqual(garden.notes, notes);
+  assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+});
+
+test('a garden file from before the notes is a garden without notes', () => {
+  const before = JSON.parse(SAMPLE) as Partial<Garden>;
+  delete before.notes;
+  const garden = gardenSchema.parse(before);
+  assert.deepEqual(garden, { ...before, notes: [] });
+  assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+});
+
+test('two notes with one id are an error', () => {
+  assertOneError(
+    ({ notes }) => {
+      notes.push({ ...thing(notes, 'plan-2027'), title: 'Друг план', year: 2028 });
+    },
+    { at: 'notes/plan-2027', text: 'The list has 2 entries with this id.' },
+  );
 });
 
 test('a structure may begin west and north of the garden', () => {

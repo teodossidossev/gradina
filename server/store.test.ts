@@ -6,7 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, test } from 'node:test';
-import type { Bed, Garden, Planting } from '../shared/garden.ts';
+import {
+  gardenSchema,
+  type Bed,
+  type Garden,
+  type GardenNote,
+  type Planting,
+} from '../shared/garden.ts';
 import { openStore, StoreError, type Actor, type Operation, type Store } from './store.ts';
 
 const SAMPLE = JSON.parse(
@@ -465,6 +471,71 @@ test('the garden is still there after the file is closed and opened again', () =
   store.close();
   store = openStore(folder);
   assert.deepEqual(everything(), before);
+});
+
+const WINTER: GardenNote = {
+  id: 'winter',
+  title: 'Зима',
+  year: 2027,
+  text: '## Торене\n\nОборски тор.',
+};
+
+test('a note is added, changed, removed and taken back as everything else', () => {
+  importSample();
+  change({ do: 'add', list: 'notes', item: WINTER });
+  assert.deepEqual(store.read().garden?.notes, [...SAMPLE.notes, WINTER]);
+  change({ do: 'change', list: 'notes', id: 'winter', fields: { text: 'Почивка.' } });
+  assert.deepEqual(store.read().garden?.notes.at(-1), { ...WINTER, text: 'Почивка.' });
+  store.undo(3, VISITOR);
+  assert.deepEqual(store.read().garden?.notes.at(-1), WINTER);
+  change({ do: 'remove', list: 'notes', id: 'plan-2027' });
+  assert.deepEqual(store.read().garden?.notes, [WINTER]);
+  store.undo(5, VISITOR);
+  assert.deepEqual(store.read().garden, { ...SAMPLE, notes: [...SAMPLE.notes, WINTER] });
+});
+
+test('a garden file from before the notes is imported as a garden without them', () => {
+  const file = { ...SAMPLE } as Partial<Garden>;
+  delete file.notes;
+  store.importGarden(gardenSchema.parse(file), { who: WHO, replace: false });
+  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 1 });
+});
+
+test('a note outside its limits is refused by its name', () => {
+  importSample();
+  const before = everything();
+  for (const [fields, text] of [
+    [{ text: '' }, /^text: /],
+    [{ text: 'я'.repeat(200_001) }, /^text: /],
+    [{ year: 2200.5 }, /^year: /],
+    [{ year: Infinity }, /^year: /],
+  ] as const) {
+    const { code, errors } = refusal(() =>
+      change({ do: 'change', list: 'notes', id: 'plan-2027', fields }),
+    );
+    assert.equal(code, 'breaks_rules');
+    assert.equal(errors[0]?.at, 'notes/plan-2027');
+    assert.match(errors[0]?.text ?? '', text);
+  }
+  assert.deepEqual(everything(), before);
+});
+
+test('a database from before the notes opens as a garden without them and takes one', () => {
+  importSample();
+  store.close();
+  const database = new DatabaseSync(join(folder, 'garden.sqlite'));
+  for (const table of ['things', 'touched']) {
+    const { changes } = database.prepare(`DELETE FROM ${table} WHERE list = 'notes'`).run();
+    assert.equal(changes, 1);
+  }
+  database.close();
+  store = openStore(folder);
+  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 1 });
+
+  change({ do: 'add', list: 'notes', item: WINTER });
+  assert.deepEqual(store.read().garden?.notes, [WINTER]);
+  store.undo(2, VISITOR);
+  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 3 });
 });
 
 test('a missing folder is made for its owner alone, and one that exists stays as it is', () => {

@@ -103,9 +103,12 @@ select {
   gap: var(--space-4);
 }
 
-/* As much as the window leaves under the top, with the beginning of the legend still in view. */
+/* As much as the window leaves under the links and the top, with the beginning of the legend still in
+   view. */
 .map {
-  --map-height: calc(100dvh - var(--top-height) - var(--page-side) - var(--legend-in-view));
+  --map-height: calc(
+    100dvh - var(--nav-height) - var(--top-height) - var(--page-side) - var(--legend-in-view)
+  );
 
   padding: var(--map-padding);
 }
