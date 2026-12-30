@@ -38,7 +38,8 @@ test('a garden with a value outside its limits is refused at that value', () => 
     ['name', ''],
     ['name', 'я'.repeat(81)],
     ['frost.until', '02-29'],
-    ['structures.0.x', -1],
+    ['structures.0.x', -10_001],
+    ['beds.0.x', -1],
     ['beds.0.id', 'Bed'],
     ['beds.0.id', 'two--hyphens'],
     ['beds.0.id', 'a'.repeat(61)],
@@ -66,6 +67,12 @@ test('a garden with a value outside its limits is refused at that value', () => 
   }
 });
 
+test('a structure may begin west and north of the garden', () => {
+  const garden = JSON.parse(SAMPLE) as Garden;
+  Object.assign(thing(garden.structures, 'tree'), { x: -10_000, y: -120 });
+  assert.deepEqual(checkGarden(gardenSchema.parse(garden)), { errors: [], remarks: [] });
+});
+
 test('an id that several things of one list share is one error', () => {
   assertOneError(
     ({ crops }) => {
@@ -90,25 +97,41 @@ test('an id of something that does not exist is an error', () => {
     ({ beds }) => {
       thing(beds, 'open-bed').structure = 'tent';
     },
-    { at: 'beds/open-bed', text: 'The structure "tent" does not exist.' },
+    {
+      at: 'beds/open-bed',
+      text: 'The structure "tent" does not exist.',
+      missing: { list: 'structures', id: 'tent' },
+    },
   );
   assertOneError(
     ({ varieties }) => {
       thing(varieties, 'thyme-stone').crop = 'mint';
     },
-    { at: 'varieties/thyme-stone', text: 'The crop "mint" does not exist.' },
+    {
+      at: 'varieties/thyme-stone',
+      text: 'The crop "mint" does not exist.',
+      missing: { list: 'crops', id: 'mint' },
+    },
   );
   assertOneError(
     ({ plantings }) => {
       thing(plantings, 'thyme').bed = 'balcony';
     },
-    { at: 'plantings/thyme', text: 'The bed "balcony" does not exist.' },
+    {
+      at: 'plantings/thyme',
+      text: 'The bed "balcony" does not exist.',
+      missing: { list: 'beds', id: 'balcony' },
+    },
   );
   assertOneError(
     ({ plantings }) => {
       thing(plantings, 'thyme').variety = 'mint';
     },
-    { at: 'plantings/thyme', text: 'The variety "mint" does not exist.' },
+    {
+      at: 'plantings/thyme',
+      text: 'The variety "mint" does not exist.',
+      missing: { list: 'varieties', id: 'mint' },
+    },
   );
 });
 
@@ -512,6 +535,16 @@ test('a planting that stays does not count for the change of families, neither b
     }).remarks,
     [],
   );
+});
+
+test('a bed that ends exactly with a structure from the west of the garden gives no remark', () => {
+  const { errors, remarks } = findingsAfter(({ structures, beds }) => {
+    // The sum of these is a little less than 0.3 in binary.
+    Object.assign(thing(structures, 'tree'), { x: -16.1, width: 16.4 });
+    const crate = thing(beds, 'crate-1');
+    beds.push({ ...crate, id: 'narrow', x: 0, y: 520, width: 0.3, length: 100, structure: 'tree' });
+  });
+  assert.deepEqual({ errors, remarks }, { errors: [], remarks: [] });
 });
 
 test('a bed that is not wholly inside its structure is a remark', () => {

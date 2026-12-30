@@ -2,10 +2,17 @@ import type { Day } from './day.ts';
 import type { Bed, Garden, Planting } from './garden.ts';
 import { placesOf, type Place } from './season.ts';
 
+// The fields of a garden that hold things with an id. Not beside the schema, because whoever imports
+// a value from there gets the whole library of the schema, which the pages do not need.
+export const LISTS = ['structures', 'beds', 'crops', 'varieties', 'plantings'] as const;
+export type List = (typeof LISTS)[number];
+
 export interface Finding {
   // `<list>/<id>`, for example `plantings/early-tomatoes`, or `garden/frost`.
   at: string;
   text: string;
+  // The thing that is named and does not exist, when that is what is wrong.
+  missing?: { list: List; id: string };
 }
 
 export interface Findings {
@@ -51,8 +58,7 @@ export function checkGarden(garden: Garden): Findings {
 }
 
 function sharedIds(garden: Garden): Finding[] {
-  const lists = ['structures', 'beds', 'crops', 'varieties', 'plantings'] as const;
-  return lists.flatMap((list) => {
+  return LISTS.flatMap((list) => {
     const times = new Map<string, number>();
     for (const { id } of garden[list]) {
       times.set(id, (times.get(id) ?? 0) + 1);
@@ -67,18 +73,20 @@ function sharedIds(garden: Garden): Finding[] {
 }
 
 function unknownIds(garden: Garden): Finding[] {
-  const unknown = (at: string, what: string, list: { id: string }[], id: string): Finding[] =>
-    list.some((one) => one.id === id) ? [] : [{ at, text: `The ${what} "${id}" does not exist.` }];
+  const unknown = (at: string, what: string, list: List, id: string): Finding[] =>
+    garden[list].some((one) => one.id === id)
+      ? []
+      : [{ at, text: `The ${what} "${id}" does not exist.`, missing: { list, id } }];
   return [
     ...garden.beds.flatMap(({ id, structure }) =>
-      structure === null ? [] : unknown(`beds/${id}`, 'structure', garden.structures, structure),
+      structure === null ? [] : unknown(`beds/${id}`, 'structure', 'structures', structure),
     ),
     ...garden.varieties.flatMap(({ id, crop }) =>
-      unknown(`varieties/${id}`, 'crop', garden.crops, crop),
+      unknown(`varieties/${id}`, 'crop', 'crops', crop),
     ),
     ...garden.plantings.flatMap(({ id, bed, variety }) => [
-      ...unknown(`plantings/${id}`, 'bed', garden.beds, bed),
-      ...unknown(`plantings/${id}`, 'variety', garden.varieties, variety),
+      ...unknown(`plantings/${id}`, 'bed', 'beds', bed),
+      ...unknown(`plantings/${id}`, 'variety', 'varieties', variety),
     ]),
   ];
 }
@@ -319,7 +327,8 @@ function missesOfBox(inner: Box, outer: Box): Miss[] {
 function missesAlong(start: number, size: number, outerStart: number, outerSize: number): Miss[] {
   const end = start + size;
   const outerEnd = outerStart + outerSize;
-  const slack = ROUNDING * outerEnd;
+  // A structure from the west of the garden may end near 0, though its lengths are long.
+  const slack = ROUNDING * Math.max(Math.abs(outerStart), outerEnd);
   const misses: Miss[] = [];
   if (start < outerStart - slack) {
     misses.push([start, outerStart]);

@@ -47,14 +47,18 @@ export function mayChange(headers: IncomingHttpHeaders, visitor: Visitor): boole
   return visitor.owner && isJson && isOwnOrigin(headers);
 }
 
-function isOwnOrigin({ origin, host }: IncomingHttpHeaders): boolean {
+// A browser names the page that a POST comes from. Other programs name none, and neither does a
+// browser for some reads, whose answer it keeps from a foreign page by itself.
+export function isOwnOrigin({ origin, host }: IncomingHttpHeaders): boolean {
   if (origin === undefined) {
     return true;
   }
-  const from = URL.parse(origin);
-  // With the scheme of the origin, so that a usual port may be written or left out on either side.
-  const own = from && URL.parse(`${from.protocol}//${host}`);
-  return from !== null && own !== null && from.host === own.host;
+  // The server speaks plain HTTP on this computer, and `tailscale serve` puts HTTPS before every
+  // other name. Taken from the name, because no header tells the scheme in both cases.
+  const scheme = LOCAL_HOSTS.includes(nameOf(host)) ? 'http' : 'https';
+  // Parsed, so that the usual port may be written or left out on either side.
+  const own = URL.parse(`${scheme}://${host}`);
+  return own !== null && URL.parse(origin)?.origin === own.origin;
 }
 
 function nameOf(host = ''): string {

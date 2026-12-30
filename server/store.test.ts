@@ -159,6 +159,21 @@ test('a change with one wrong operation writes nothing', () => {
   assert.deepEqual(everything(), before);
 });
 
+test('a change and its trial count what is different at the end, also when only its place is', () => {
+  importSample();
+  const [first] = SAMPLE.plantings as [Planting];
+  const again: Operation[] = [
+    { do: 'remove', list: 'plantings', id: first.id },
+    { do: 'add', list: 'plantings', item: first },
+  ];
+  const back = { ...TO_ROUND_EAST, fields: { bed: 'round-west' } } as Operation;
+  const rename: Operation = { do: 'garden', fields: { name: 'Нова градина' } };
+  const ops = [...again, TO_ROUND_EAST, back, rename];
+  assert.equal(store.try(ops).touched, 2);
+  assert.equal(change(...ops).touched, 2);
+  assert.equal(store.read().garden?.plantings.at(-1)?.id, first.id);
+});
+
 test('a change that breaks a rule or the shape is refused with what is wrong', () => {
   importSample();
   const before = everything();
@@ -246,6 +261,39 @@ test('a change answers only with the remarks that were not there before', () => 
     second.remarks.map(({ at }) => at),
     ['beds/greenhouse-east'],
   );
+});
+
+test('a trial gives the remarks and the refusals of a change and leaves nothing behind', () => {
+  assert.equal(refusal(() => store.try([TO_ROUND_EAST])).code, 'no_garden');
+  importSample();
+  const before = everything();
+  const told: number[] = [];
+  const end = store.onChange((number) => told.push(number));
+  const outside: Operation = {
+    do: 'change',
+    list: 'beds',
+    id: 'greenhouse-west',
+    fields: { x: 10 },
+  };
+
+  const { remarks, touched } = store.try([outside]);
+  assert.equal(touched, 1);
+  assert.deepEqual(
+    remarks.map(({ at }) => at),
+    ['beds/greenhouse-west'],
+  );
+  assert.equal(
+    refusal(() => store.try([{ do: 'remove', list: 'beds', id: 'crate-1' }])).code,
+    'breaks_rules',
+  );
+  assert.equal(refusal(() => store.try([])).code, 'no_change');
+  assert.deepEqual(everything(), before);
+  assert.deepEqual(told, []);
+
+  const { change: made, remarks: same } = change(outside);
+  assert.equal(made.number, 2);
+  assert.deepEqual(same, remarks);
+  end();
 });
 
 test('an undo puts back what was before, and can be undone', () => {

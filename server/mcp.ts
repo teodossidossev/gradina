@@ -1,0 +1,481 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import {
+  createMcpHandler,
+  McpServer,
+  type CallToolResult,
+  type StandardSchemaWithJSON,
+  type ToolAnnotations,
+} from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { daysBetween, type Day } from '../shared/day.ts';
+import { day, gardenSchema, type Garden, type Planting } from '../shared/garden.ts';
+import { LISTS, type Finding, type List } from '../shared/rules.ts';
+import { countOf, eventsBetween, pickedBetween, stageOn } from '../shared/season.ts';
+import { readBody, sendJson } from './api.ts';
+import { StoreError, type Operation, type Store, type Who } from './store.ts';
+import { isOwnOrigin, type Visitor } from './visitor.ts';
+
+export interface GardenMcp {
+  // Answers `/mcp`, for a visitor whose host is known already.
+  handle(request: IncomingMessage, response: ServerResponse, visitor: Visitor): Promise<void>;
+}
+
+const MOST_DAYS = 92;
+const MOST_OPERATIONS = 200;
+const MOST_CHANGES = 100;
+// Of each list that is read and of the remarks, which grow with the garden, its years and the pairs
+// of its plantings. Only the errors of a refusal are always told whole, so that all can be corrected.
+const MOST_SHOWN = 100;
+const MOST_IDS = 40;
+
+const INSTRUCTIONS = `
+This server keeps one vegetable garden. Everything in it has an id. Lengths are centimetres, days are
+written as 2027-04-15, and names and notes are Bulgarian.
+
+Read before you change: read_garden for the ground and the ids, read_plantings and read_days for what
+grows when. An answer with next is not whole: ask again with it for the rest. Never invent the id of
+something that has to exist already.
+
+When more than five things change, or something is removed, call change_garden with try_only first,
+tell the owner in plain words what would change and wait for their yes. Otherwise change at once.
+Steps that belong together are one change.
+
+After a change tell the owner its number, that it can be taken back, and its remarks. When a change
+is refused, nothing was written: correct what the errors name and try again.
+`.trim();
+
+const READS = { readOnlyHint: true, openWorldHint: false };
+const WRITES = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+
+const isInOrder = ({ from, to }: { from?: Day; to?: Day }): boolean =>
+  from === undefined || to === undefined || from <= to;
+const NOT_IN_ORDER = { path: ['to'], error: 'the day "to" is before the day "from"' };
+
+const next = z
+  .string()
+  .regex(/^\d+-\d+$/, 'expected the "next" of an answer')
+  .optional()
+  .describe(
+    'The "next" of the answer before, to read what follows it. Give the other fields as they were.',
+  );
+const PAGES = `At most ${MOST_SHOWN} of each list come at once. When there are more, the answer has next: ask again with it, and with everything else as it was, until an answer has none.`;
+
+const gardenInput = z.strictObject({ next });
+
+const plantingsInput = z
+  .strictObject({
+    bed: z.string().optional().describe('Only in the bed with this id.'),
+    crop: z.string().optional().describe('Only of the crop with this id.'),
+    variety: z.string().optional().describe('Only of the variety with this id.'),
+    from: day.optional().describe('Only what is there on this day or later, as 2027-04-15.'),
+    to: day.optional().describe('Only what is there on this day or earlier, as 2027-04-15.'),
+    next,
+  })
+  .refine(isInOrder, NOT_IN_ORDER);
+
+const daysInput = z
+  .strictObject({
+    from: day.describe('The first day, as 2027-04-15.'),
+    to: day.describe(`The last day, at most ${MOST_DAYS} days with the first one.`),
+    next,
+  })
+  .refine(isInOrder, NOT_IN_ORDER)
+  .refine(({ from, to }) => daysBetween(from, to) < MOST_DAYS, {
+    path: ['to'],
+    error: `these are more than ${MOST_DAYS} days`,
+  });
+
+const changeInput = z.strictObject({
+  summary: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe(
+      'What the change does, in one plain Bulgarian sentence. People read it in the list of changes.',
+    ),
+  // The client sees the whole schema of an operation, but only the store judges one: its refusal
+  // names the thing that is wrong, where a check of the arguments would name a place in them.
+  operations: z
+    .array(z.unknown().meta(operationSchema()))
+    .min(1)
+    .max(MOST_OPERATIONS)
+    .describe('The steps in their order. All of them are done, or none.'),
+  try_only: z
+    .boolean()
+    .default(false)
+    .describe('true to learn the remarks or the refusal without writing anything.'),
+});
+
+const changesInput = z.strictObject({
+  limit: z.int().min(1).max(MOST_CHANGES).default(20).describe('How many changes.'),
+});
+
+const undoInput = z.strictObject({
+  number: z.int().positive().describe('The number of the change to take back.'),
+});
+
+function operationSchema(): Record<string, unknown> {
+  const list = (name: List) => z.literal(name).describe('The list of the thing.');
+  const id = z.string().describe('The id of a thing that is in the list.');
+  const { name, area, frost } = gardenSchema.shape;
+  const operation = z.union([
+    ...LISTS.flatMap((one) => {
+      const item: z.ZodObject = gardenSchema.shape[one].element;
+      return [
+        z.strictObject({ do: z.literal('add'), list: list(one), item }),
+        z.strictObject({
+          do: z.literal('change'),
+          list: list(one),
+          id,
+          fields: item
+            .omit({ id: true })
+            .partial()
+            .describe('Only the fields that change, each with its whole new value.'),
+        }),
+      ];
+    }),
+    z
+      .strictObject({ do: z.literal('remove'), list: z.enum(LISTS), id })
+      .describe('Nothing that stays may name what is removed.'),
+    z
+      .strictObject({
+        do: z.literal('garden'),
+        fields: z.strictObject({ name, area, frost }).partial(),
+      })
+      .describe('Changes the name, the area or the frost days of the garden itself.'),
+  ]);
+  // Only the outermost schema may name its dialect.
+  return { ...z.toJSONSchema(operation, { io: 'input' }), $schema: undefined };
+}
+
+export function gardenMcp({ store }: { store: Store }): GardenMcp {
+  const onerror = (error: Error): void => console.error(error);
+  const answer = toNodeHandler(
+    createMcpHandler(({ authInfo }) => serverFor(store, authInfo?.extra?.['who'] as Who), {
+      onerror,
+    }),
+    { onerror },
+  );
+
+  async function handle(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+  ): Promise<void> {
+    const { method, headers } = request;
+    if (!visitor.owner || !isOwnOrigin(headers)) {
+      sendJson(response, 403, { error: 'forbidden' });
+      return;
+    }
+    // The library would break the connection of a client that is still sending.
+    const body = await readBody(request);
+    if (body === null) {
+      sendJson(response, 413, { error: 'too_large' });
+      return;
+    }
+    const { login, name } = visitor;
+    const who: Who = { login, name };
+    response.setHeader('cache-control', 'no-store');
+    await answer(
+      {
+        method,
+        url: '/mcp',
+        headers,
+        // The way of the library to hand on who asks. There is no token here.
+        auth: { token: '', clientId: login ?? '', scopes: [], extra: { who } },
+        async *[Symbol.asyncIterator]() {
+          yield body;
+        },
+      },
+      response,
+    );
+  }
+
+  return { handle };
+}
+
+// One for each request, because there are no sessions.
+function serverFor(store: Store, who: Who): McpServer {
+  const server = new McpServer(
+    { name: 'gradina', version: '1.0.0' },
+    // The tools never change, so no client keeps a line open that would hold up the end of the site.
+    { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false } } },
+  );
+
+  addTool(server, {
+    name: 'read_garden',
+    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties, and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
+    input: gardenInput,
+    annotations: READS,
+    work: (page) => groundOf(readFrom(store), page.next),
+  });
+
+  addTool(server, {
+    name: 'read_plantings',
+    description: `The plantings that match every given field, whole, by their first day in the bed. With from or to those that are in the bed, or grow as seedlings, on one of these days. ${PAGES}`,
+    input: plantingsInput,
+    annotations: READS,
+    work: (wanted) => {
+      const { garden, version } = readFrom(store);
+      return pageOf({ plantings: matching(garden, wanted) }, version, wanted.next);
+    },
+  });
+
+  addTool(server, {
+    name: 'read_days',
+    description: `What has to be done on these days (events: sow_seedlings elsewhere, sow or plant in the bed, begin the harvest, clear the bed) and what is picked in them (picked, with the first and the last day of its harvest). At most ${MOST_DAYS} days. ${PAGES}`,
+    input: daysInput,
+    annotations: READS,
+    work: ({ from, to, next }) => {
+      const { garden, version } = readFrom(store);
+      return pageOf(daysOf(garden, from, to), version, next);
+    },
+  });
+
+  addTool(server, {
+    name: 'change_garden',
+    description: `Changes the garden: adds, changes and removes things as one change with one number. Answers with the number, with how many things it touched (touched), and with the remarks that are new: what looks wrong but may be meant. At most ${MOST_SHOWN} remarks: remarks_left_out says how many more there are.`,
+    input: changeInput,
+    annotations: WRITES,
+    work: ({ summary, operations, try_only }) => {
+      // The store checks them, whatever they are.
+      const ops = operations as Operation[];
+      if (try_only) {
+        const { touched, remarks } = store.try(ops);
+        return { touched, ...withRemarks(remarks) };
+      }
+      const { change, touched, remarks } = store.change(ops, { who, via: 'mcp', summary });
+      return { number: change.number, touched, ...withRemarks(remarks) };
+    },
+    help: ({ errors }) => knownIds(store.read().garden, errors),
+  });
+
+  addTool(server, {
+    name: 'list_changes',
+    description:
+      'The last changes, the newest first: number, time in UTC, who made it and by which way, what it did, which change it takes back (undoes) and which one has taken it back (undone).',
+    input: changesInput,
+    annotations: READS,
+    work: ({ limit }) => ({ changes: store.changes(limit) }),
+  });
+
+  addTool(server, {
+    name: 'undo_change',
+    description:
+      'Takes one change back. This is a new change with its own number, and it can be taken back too. Refused when the same things have changed since: take those changes back first, the newest one first.',
+    input: undoInput,
+    annotations: WRITES,
+    work: ({ number }) => {
+      const { change, remarks } = store.undo(number, { who, via: 'mcp' });
+      return { change, ...withRemarks(remarks) };
+    },
+  });
+
+  return server;
+}
+
+type Answer = Record<string, unknown>;
+
+interface GardenTool<Input extends z.ZodType> {
+  name: string;
+  description: string;
+  input: Input;
+  annotations: ToolAnnotations;
+  work: (args: z.output<Input>) => Answer;
+  // Adds to a refusal of the store what helps to correct it.
+  help?: (refused: StoreError) => Answer;
+}
+
+function addTool<Input extends z.ZodType>(server: McpServer, tool: GardenTool<Input>): void {
+  const { name, description, input, annotations, work, help = () => ({}) } = tool;
+  const { jsonSchema } = input['~standard'];
+  // Lets everything through to the check below, because the library would refuse wrong arguments
+  // with plain text instead of JSON.
+  const inputSchema: StandardSchemaWithJSON = {
+    '~standard': { version: 1, vendor: 'gradina', jsonSchema, validate: (value) => ({ value }) },
+  };
+  server.registerTool(name, { description, inputSchema, annotations }, (args) => {
+    const parsed = input.safeParse(args);
+    if (!parsed.success) {
+      const errors = parsed.error.issues.map(({ path, message }) => ({
+        at: path.join('.') || 'arguments',
+        text: message,
+      }));
+      return refusal({ error: 'invalid_arguments', message: 'The arguments are wrong.', errors });
+    }
+    try {
+      try {
+        return resultOf(work(parsed.data));
+      } catch (error) {
+        if (!(error instanceof StoreError)) {
+          throw error;
+        }
+        const { code, message, later } = error;
+        const errors = error.errors.map(({ at, text }) => ({ at, text }));
+        const answer = { error: code, message, errors, ...(later.length > 0 && { later }) };
+        return refusal({ ...answer, ...help(error) });
+      }
+    } catch (error) {
+      // The library would tell its text to the client.
+      console.error(error);
+      const message = 'The server failed. Tell the owner to look at what it printed.';
+      return refusal({ error: 'internal', message });
+    }
+  });
+}
+
+const refusal = (answer: Answer): CallToolResult => ({ ...resultOf(answer), isError: true });
+
+function resultOf(answer: Answer): CallToolResult {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(answer) }],
+    structuredContent: answer,
+  };
+}
+
+// These cannot be read on, because they belong to the moment of the change.
+function withRemarks(remarks: Finding[]): Answer {
+  const leftOut = remarks.length - MOST_SHOWN;
+  return {
+    remarks: remarks.slice(0, MOST_SHOWN),
+    ...(leftOut > 0 && { remarks_left_out: leftOut }),
+  };
+}
+
+// The same part of every list, and where the next part begins when one of them has more. The place
+// holds only for the garden that it was counted in, so it goes with the version.
+function pageOf<Lists extends Record<string, unknown[]>>(
+  lists: Lists,
+  version: number,
+  next = `${version}-0`,
+): Lists & { next?: string } {
+  const [countedIn, start] = next.split('-').map(Number) as [number, number];
+  if (countedIn !== version) {
+    const text =
+      'The garden has changed since that answer. Start the reading again without "next".';
+    throw new StoreError('page_expired', 'This "next" is too old.', {
+      errors: [{ at: 'next', text }],
+    });
+  }
+  const end = start + MOST_SHOWN;
+  const parts = Object.entries(lists).map(([name, items]) => [name, items.slice(start, end)]);
+  const isMore = Object.values(lists).some((items) => items.length > end);
+  return {
+    ...(Object.fromEntries(parts) as Lists),
+    ...(isMore && { next: `${version}-${end}` }),
+  };
+}
+
+function readFrom(store: Store): { garden: Garden; version: number } {
+  const { garden, version } = store.read();
+  if (garden === null) {
+    throw new StoreError('no_garden', 'There is no garden yet.');
+  }
+  return { garden, version };
+}
+
+function groundOf(
+  { garden, version }: { garden: Garden; version: number },
+  next: string | undefined,
+): Answer {
+  const { name, area, frost, structures, beds, crops } = garden;
+  const varietiesOf = Map.groupBy(garden.varieties, ({ crop }) => crop);
+  const plantingsOf = Map.groupBy(garden.plantings, ({ from }) => from.slice(0, 4));
+  const page = pageOf(
+    {
+      structures,
+      beds,
+      // One for each variety, because a single crop may have more of them than an answer.
+      sorts: crops.flatMap((crop) =>
+        (varietiesOf.get(crop.id) ?? [null]).map((variety) => ({ crop, variety })),
+      ),
+      years: [...plantingsOf].map(([year, { length }]) => [year, length] as const).sort(),
+    },
+    version,
+    next,
+  );
+  const { sorts, years, ...rest } = page;
+  return {
+    name,
+    area,
+    frost,
+    ...rest,
+    crops: [...Map.groupBy(sorts, ({ crop }) => crop)].map(([crop, ofCrop]) => ({
+      id: crop.id,
+      name: crop.name,
+      varieties: ofCrop.flatMap(({ variety }) =>
+        variety === null ? [] : [{ id: variety.id, name: variety.name }],
+      ),
+    })),
+    years: Object.fromEntries(years),
+    version,
+    today: today(),
+  };
+}
+
+// In the time zone of this computer.
+function today(): Day {
+  const now = new Date();
+  const two = (part: number): string => String(part).padStart(2, '0');
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+function matching(garden: Garden, wanted: z.output<typeof plantingsInput>): Planting[] {
+  const { bed, crop, variety, from, to } = wanted;
+  const cropOf = new Map(garden.varieties.map((one) => [one.id, one.crop]));
+  return garden.plantings
+    .filter(
+      (planting) =>
+        (bed === undefined || planting.bed === bed) &&
+        (variety === undefined || planting.variety === variety) &&
+        (crop === undefined || cropOf.get(planting.variety) === crop) &&
+        (from === undefined || stageOn(planting, from) !== 'over') &&
+        (to === undefined || stageOn(planting, to) !== 'before'),
+    )
+    .sort((one, other) => (one.from < other.from ? -1 : one.from > other.from ? 1 : 0));
+}
+
+function daysOf(garden: Garden, from: Day, to: Day): Record<'events' | 'picked', Answer[]> {
+  const namesOf = ({ id, bed, variety }: Planting): Answer => {
+    const sort = garden.varieties.find((one) => one.id === variety);
+    return {
+      planting: id,
+      crop: garden.crops.find((one) => one.id === sort?.crop)?.name,
+      variety: sort?.name,
+      bed: garden.beds.find((one) => one.id === bed)?.name,
+    };
+  };
+  const events = eventsBetween(garden, from, to).map((event) => ({
+    day: event.day,
+    kind: event.kind,
+    ...namesOf(event.planting),
+    count: countOf(event),
+  }));
+  const picked = pickedBetween(garden, from, to).map((planting) => ({
+    ...namesOf(planting),
+    ...planting.harvest,
+  }));
+  return { events, picked };
+}
+
+// The ids of every list that one of the errors misses something in.
+function knownIds(garden: Garden | null, errors: Finding[]): Answer {
+  if (garden === null) {
+    return {};
+  }
+  // What the refused change itself would have removed was no wrong id.
+  const lists = errors.flatMap(({ missing }) =>
+    missing === undefined || garden[missing.list].some(({ id }) => id === missing.id)
+      ? []
+      : [missing.list],
+  );
+  const known = [...new Set(lists)].map((list) => {
+    const all = garden[list].map(({ id }) => id);
+    // The newest ones are the likelier.
+    const shown = all.slice(-MOST_IDS);
+    return { list, ids: shown, ...(all.length > MOST_IDS && { left_out: all.length - MOST_IDS }) };
+  });
+  return known.length > 0 ? { known } : {};
+}

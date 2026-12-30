@@ -82,8 +82,17 @@ test('a change needs an owner, a JSON body and no foreign origin', () => {
   assert.equal(allowed({ origin: `https://${TAILNET}` }), true);
   assert.equal(allowed({ origin: `https://${TAILNET}`, host: `${TAILNET}:443` }), true);
   assert.equal(allowed({ origin: 'http://localhost:8791', host: 'localhost:8791' }), true);
-  for (const origin of ['https://evil.example', `https://${TAILNET}:8443`, 'null', '']) {
+  for (const origin of [
+    'https://evil.example',
+    `https://${TAILNET}:8443`,
+    `http://${TAILNET}`,
+    `http://${TAILNET}:443`,
+    'null',
+    '',
+  ]) {
     assert.equal(allowed({ origin }), false, origin);
   }
-  assert.equal(allowed({ origin: 'http://localhost:4000', host: 'localhost:8791' }), false);
+  for (const origin of ['http://localhost:4000', 'https://localhost:8791']) {
+    assert.equal(allowed({ origin, host: 'localhost:8791' }), false, origin);
+  }
 });

@@ -108,7 +108,8 @@ ignores. This is a whole garden with one bed and one planting:
 - Lengths are centimetres. `x` grows to the east and `y` to the south: for beds and structures from
   the north-west corner of the area, for a `layout` from the north-west corner of its bed.
 - `structures` are what else a person sees there: a greenhouse, a path, a tree. They may reach beyond
-  the area to the east and the south, and a bed inside one names it in `structure`.
+  the area on every side, with a negative `x` or `y` to the west and the north. A bed inside one names
+  it in `structure`.
 - A `round` bed has its diameter as both `width` and `length`. Plants can stand on a circle around
   the middle of any bed: `{ "kind": "ring", "radius": 45 }`.
 - `from` and `to` are the first and the last day in the bed. A planting that stays has `null` for
@@ -138,6 +139,29 @@ npm run garden -- export data/exported.json
   needs `--replace`. An import is a change like any other, so it can be undone.
 - `export` without a file name prints the garden. It never writes over an existing file.
 - Both use the folder of `GRADINA_DATA`, and the site may run meanwhile.
+
+## Let an assistant work on it
+
+The site has an MCP server at `/mcp`, so an assistant can read the garden and change it for you. Claude
+Code on the same computer is connected with:
+
+```bash
+claude mcp add --transport http gradina http://127.0.0.1:8791/mcp
+```
+
+On another computer it goes through Tailscale. The host has to be in `GRADINA_HOSTS` and your login in
+`GRADINA_OWNERS`, because only an owner may use the MCP server:
+
+```bash
+claude mcp add --transport http gradina https://garden.example.ts.net/mcp
+```
+
+Then ask in your own words, for example:
+
+- “What do I sow next week, and in which bed?”
+- “Move the thyme to the round bed in the east.”
+
+The assistant tells you the number of every change. To take one back, say “undo change 12”.
 
 ## Work on it
 

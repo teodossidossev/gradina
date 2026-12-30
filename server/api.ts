@@ -117,7 +117,7 @@ function sendRefusal(response: ServerResponse, error: unknown): void {
 
 // Null when it is too large. It is read to its end all the same: a browser that is still sending
 // would see a broken connection instead of the answer.
-async function readBody(request: IncomingMessage): Promise<string | null> {
+export async function readBody(request: IncomingMessage): Promise<string | null> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request as AsyncIterable<Buffer>) {
