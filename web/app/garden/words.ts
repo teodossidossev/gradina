@@ -164,9 +164,9 @@ export function layoutWords(bed: Bed, planting: Planting): string {
 export const EVENT_WORDS: Record<EventKind, string> = {
   sow_seedlings: 'Засей разсад',
   sow: 'Засей',
-  plant: 'Разсади',
+  plant: 'Засади',
   harvest: 'Започни да береш',
-  clear: 'Освободи',
+  clear: 'Извади',
 };
 
 export interface Sort {

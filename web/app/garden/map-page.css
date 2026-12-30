@@ -153,6 +153,17 @@ select {
   }
 }
 
+/* From the same width on, the map and its legend stay in view while the cards beside them scroll. The
+   margin lets the column reach below the last card at the end of the page, else the legend would push
+   the map under the top. */
+@media (min-width: 960px) {
+  .columns > :first-child {
+    position: sticky;
+    top: calc(var(--top-reserve) + var(--space-2));
+    margin-bottom: -100dvh;
+  }
+}
+
 @media (max-width: 699.98px) {
   /* Leaves no gap where the hidden heading stands alone. */
   .title {
@@ -204,5 +215,12 @@ select {
 
   .buttons button {
     min-width: var(--control-width);
+  }
+}
+
+/* The wider buttons still find room beside the day at 360 px. */
+@media (max-width: 699.98px) and (pointer: coarse) {
+  .buttons button {
+    padding-inline: var(--space-1);
   }
 }

@@ -4,8 +4,8 @@
   @if (events().length > 0) {
     <ul class="lines">
       @for (event of events(); track event.id) {
-        <li>
-          <span class="when">{{ event.when }}</span>
+        <li [class.same-day]="event.dayIsAbove">
+          <span class="when" [class.visually-hidden]="event.dayIsAbove">{{ event.when }}</span>
           <div>
             <p>
               <strong>{{ event.what }}</strong> {{ event.about }}
@@ -27,8 +27,8 @@
     <h2 id="seedlings-heading">Разсад вкъщи</h2>
     <ul class="lines">
       @for (one of seedlings(); track one.id) {
-        <li>
-          <span class="when">{{ one.until }}</span>
+        <li [class.same-day]="one.dayIsAbove">
+          <span class="when" [class.visually-hidden]="one.dayIsAbove">{{ one.until }}</span>
           <div>
             <p>{{ one.name }}, {{ one.amount }}</p>
             <button type="button" class="link" (click)="bedChosen.emit(one.bed)">

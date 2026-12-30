@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
 import type { Garden } from '../shared/garden.ts';
 
 const garden = JSON.parse(
@@ -14,11 +14,13 @@ const strip = (page: Page): Locator => page.getByRole('slider', { name: 'Ден 
 const bed = (page: Page, name: string): Locator =>
   page.getByRole('button', { name: new RegExp(`^${name}:`) });
 
-test.beforeEach(async ({ page }) => {
+const serve = async (page: Page, body: Garden): Promise<void> => {
   await page.clock.setFixedTime(new Date('2027-06-28T12:00:00'));
-  await page.route('**/api/garden', (route) => route.fulfill(answerOf(garden)));
+  await page.route('**/api/garden', (route) => route.fulfill(answerOf(body)));
   await page.route('**/api/events', (route) => route.fulfill({ status: 204 }));
-});
+};
+
+test.beforeEach(({ page }) => serve(page, garden));
 
 test('the day moves with the keyboard and the buttons, and a reload keeps it and the bed', async ({
   page,
@@ -160,6 +162,155 @@ for (const [where, width, body] of [
     const card = (await page.locator('app-bed-card').boundingBox())!;
     expect(card.y).toBeGreaterThanOrEqual(top.y + top.height);
   });
+}
+
+const longCards = '/?day=2027-04-08&bed=greenhouse-west';
+
+for (const [width, height, stays, cards, address] of [
+  [1440, 900, true, 'the cards', longCards],
+  // The page scrolls here only because of the legend.
+  [1440, 900, true, 'cards shorter than itself', '/?day=2027-06-28'],
+  [1024, 768, true, 'the cards', longCards],
+  // The narrowest window with two columns: the legend has two rows and the map all the height.
+  [960, 640, true, 'the cards', longCards],
+  [959, 640, false, 'the cards', longCards],
+  [390, 844, false, 'the cards', longCards],
+] as const) {
+  const what = stays ? 'stays whole beside' : 'scrolls away over';
+  test(`at ${width} px the map ${what} ${cards}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(address);
+    await expect(page.locator('app-week-cards')).toBeVisible();
+    await lettersAreThere(page);
+    const scrolls = await page.evaluate(() => {
+      const root = document.documentElement;
+      return root.scrollHeight > root.clientHeight;
+    });
+    expect(scrolls).toBe(true);
+
+    const last = page.getByRole('region', { name: 'Бере се сега' });
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await expect(last).toBeInViewport({ ratio: 0.99 });
+    const top = (await page.locator('header.top').boundingBox())!;
+    const map = (await page.locator('.card.map').boundingBox())!;
+    if (stays) {
+      expect(map.y).toBeCloseTo(top.y + top.height + 8, 0);
+      expect(map.y + map.height).toBeLessThanOrEqual(height);
+      expect(map.x + map.width).toBeLessThan((await last.boundingBox())!.x);
+    } else {
+      expect(map.y + map.height).toBeLessThanOrEqual(top.y + top.height);
+    }
+  });
+}
+
+for (const [width, height] of [
+  [1024, 768],
+  [390, 844],
+] as const) {
+  test(`at ${width} px the keyboard goes through the page in its order and never under the top`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto('/?day=2027-06-16&bed=greenhouse-west');
+    await expect(page.locator('.crops button').first()).toBeVisible();
+    const count = await page.locator('button, input, [tabindex="0"]').count();
+    // Which one of them has the focus, and how far below the top of the page it stands.
+    const focused = () =>
+      page.evaluate(() => {
+        const all = [...document.querySelectorAll('button, input, [tabindex="0"]')];
+        const now = document.activeElement!;
+        const top = document.querySelector('header.top')!;
+        const below = now.getBoundingClientRect().top - top.getBoundingClientRect().bottom;
+        return { index: all.indexOf(now), below: top.contains(now) ? 0 : below };
+      });
+    const order = Array.from({ length: count }, (_, index) => index);
+    for (const [key, expected] of [
+      ['Tab', order],
+      ['Shift+Tab', order.slice(0, -1).reverse()],
+    ] as const) {
+      for (const index of expected) {
+        await page.keyboard.press(key);
+        const now = await focused();
+        expect(now.index).toBe(index);
+        expect(now.below).toBeGreaterThanOrEqual(0);
+      }
+    }
+  });
+}
+
+// What can be pressed on a page with works, a chosen bed and crops that are picked.
+const pressable = async (browser: Browser, width: number, hasTouch: boolean, body: Garden) => {
+  const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch });
+  const page = await context.newPage();
+  await serve(page, body);
+  await page.goto('/?day=2027-06-16&bed=greenhouse-west');
+  await expect(page.locator('.crops button').first()).toBeVisible();
+  await lettersAreThere(page);
+  const found = await page.evaluate(() => {
+    const root = document.documentElement;
+    const all = (selector: string) => [...document.querySelectorAll(selector)];
+    // Whether a press so far from the middle of a button still reaches it.
+    const isHit = (button: Element, away: number): boolean => {
+      const { left, width, top, height } = button.getBoundingClientRect();
+      const [x, y] = [left + width / 2, top + height / 2 + away];
+      return document.elementFromPoint(x, y)?.closest('button') === button;
+    };
+    return {
+      sideways: root.scrollWidth - root.clientWidth,
+      framed: all('button:not(.link), select').map((button) => {
+        const { width, height } = button.getBoundingClientRect();
+        return { name: button.textContent?.trim(), width, height };
+      }),
+      lists: all('select').length,
+      line: document.querySelector('.line')!.getBoundingClientRect().height,
+      rows: all('.lines li').map((row) => row.getBoundingClientRect().height),
+      links: all('.link').map((link) => {
+        link.scrollIntoView({ block: 'center', behavior: 'instant' });
+        return { above: isHit(link, -20), middle: isHit(link, 0), below: isHit(link, 20) };
+      }),
+    };
+  });
+  await context.close();
+  return found;
+};
+
+for (const width of [390, 360]) {
+  for (const [years, body] of [
+    ['one year', garden],
+    ['a list of years', twoYears],
+  ] as const) {
+    test(`at ${width} px with ${years} a finger hits every button, and a mouse finds them as they were`, async ({
+      browser,
+    }) => {
+      const touch = await pressable(browser, width, true, body);
+      const mouse = await pressable(browser, width, false, body);
+      for (const { sideways, framed, links, lists } of [touch, mouse]) {
+        expect(sideways).toBe(0);
+        // The buttons of the top, and the carrots, the cucumbers and the thyme that are picked.
+        expect(framed).toHaveLength(7 + lists);
+        expect(lists).toBe(body === twoYears ? 1 : 0);
+        // The way back to the whole garden, and the beds of the two works.
+        expect(links).toHaveLength(3);
+      }
+
+      for (const { name, width: wide, height } of touch.framed) {
+        expect(wide, name).toBeGreaterThanOrEqual(44);
+        expect(height, name).toBeGreaterThanOrEqual(44);
+      }
+      // The buttons stand beside the day, and only a list of years takes their place there.
+      expect(touch.line).toBeLessThanOrEqual(body === twoYears ? 44 + 8 + 44 : 44);
+      expect(touch.links).toEqual(
+        touch.links.map(() => ({ above: true, middle: true, below: true })),
+      );
+
+      expect(mouse.framed.map(({ height }) => height)).toEqual(mouse.framed.map(() => 36));
+      expect(mouse.links).toEqual(
+        mouse.links.map(() => ({ above: false, middle: true, below: false })),
+      );
+      expect(touch.rows).toHaveLength(2);
+      expect(touch.rows).toEqual(mouse.rows);
+    });
+  }
 }
 
 test('a change that arrives shows the new garden and keeps the day and the bed', async ({
