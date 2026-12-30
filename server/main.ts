@@ -1,10 +1,37 @@
 import { fileURLToPath } from 'node:url';
 import { siteServer } from './http.ts';
+import { readSettings, type Settings } from './settings.ts';
+import { openStore, type Store } from './store.ts';
 
-const port = Number(process.env['GRADINA_PORT'] ?? 8791);
 const web = fileURLToPath(new URL('../dist/web/', import.meta.url));
+const LAST_ANSWERS_MS = 1000;
+
+let settings: Settings;
+let store: Store;
+try {
+  settings = readSettings(process.env);
+  store = openStore(settings.data);
+} catch (error) {
+  // Whoever starts the site has to read what to put right, not where the code found it.
+  console.error((error as Error).message);
+  process.exit(1);
+}
+
+const { port, hosts, owners } = settings;
+const server = siteServer({ web, store, hosts, owners });
 
 // Only this machine reaches the port. Everybody else comes through `tailscale serve`.
-siteServer({ web }).listen(port, '127.0.0.1', () => {
+server.listen(port, '127.0.0.1', () => {
   console.log(`gradina: http://127.0.0.1:${port}`);
 });
+
+// The answers that are still on their way need the store.
+server.on('close', () => store.close());
+// Once each, so that the same signal a second time ends a server that hangs.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(signal, () => {
+    server.close();
+    // A browser opens connections ahead of its requests, and `close` waits for those for ever.
+    setTimeout(() => server.closeAllConnections(), LAST_ANSWERS_MS).unref();
+  });
+}

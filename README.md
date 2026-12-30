@@ -19,6 +19,27 @@ npm run build
 npm start        # http://127.0.0.1:8791
 ```
 
+The garden is empty until you import one. To look around first, try the sample in a folder of its
+own, so that it never mixes with your garden:
+
+```bash
+export GRADINA_DATA=/tmp/gradina-sample
+npm run garden -- import samples/garden.json
+npm start        # the garden is at http://127.0.0.1:8791/api/garden
+```
+
+The settings are environment variables:
+
+| Name             | Default                  | Meaning                                                                                       |
+| ---------------- | ------------------------ | --------------------------------------------------------------------------------------------- |
+| `GRADINA_PORT`   | `8791`                   | The port on 127.0.0.1                                                                         |
+| `GRADINA_DATA`   | `~/.local/share/gradina` | The folder of the data, as an absolute path                                                   |
+| `GRADINA_HOSTS`  | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)       |
+| `GRADINA_OWNERS` | empty                    | The Tailscale logins that may change the garden, with commas. Every other login only reads it |
+
+Only this computer reaches the port. For your other devices put `tailscale serve` in front of it and
+name its host in `GRADINA_HOSTS`. Whoever uses this computer itself counts as an owner.
+
 ## Describe your garden
 
 A garden is one JSON file. Keep yours outside this repository, or in its `data/` folder, which Git
@@ -105,6 +126,18 @@ npm run garden -- check data/garden.json
 
 It names what is wrong (`error`: such a garden cannot be saved) and what only looks wrong (`remark`:
 for example plants that stand very near to each other), and ends with 0 when there are no errors.
+
+Then put it into the site, and take it out again as a file when you want one:
+
+```bash
+npm run garden -- import data/garden.json
+npm run garden -- export data/exported.json
+```
+
+- `import` checks the file in the same way and refuses errors. When there is a garden already, it
+  needs `--replace`. An import is a change like any other, so it can be undone.
+- `export` without a file name prints the garden. It never writes over an existing file.
+- Both use the folder of `GRADINA_DATA`, and the site may run meanwhile.
 
 ## Work on it
 
