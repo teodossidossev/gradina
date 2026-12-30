@@ -55,6 +55,18 @@ export function standingOn(garden: Garden, bedId: string, day: Day): Planting[] 
   });
 }
 
+// The plantings that are in the bed, or raised for it, on some day of the year, by their first day in
+// the bed.
+export function plantingsOfYear(garden: Garden, bedId: string, year: string): Planting[] {
+  const [first, last] = [`${year}-01-01`, `${year}-12-31`];
+  return garden.plantings
+    .filter(({ bed, seedlings, from, to }) => {
+      const begins = seedlings?.sow ?? from;
+      return bed === bedId && begins <= last && (to === null || to >= first);
+    })
+    .sort((one, other) => (one.from < other.from ? -1 : one.from > other.from ? 1 : 0));
+}
+
 export function eventsBetween(garden: Garden, from: Day, to: Day): GardenEvent[] {
   return EVENT_KINDS.flatMap((kind) =>
     garden.plantings.flatMap((planting) => {

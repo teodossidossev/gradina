@@ -1,11 +1,14 @@
 import {
+  afterNextRender,
   Component,
   computed,
   DestroyRef,
+  DOCUMENT,
   effect,
   ElementRef,
   inject,
   InjectionToken,
+  Injector,
   linkedSignal,
   signal,
   untracked,
@@ -16,8 +19,10 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { addDays, daysBetween, isDay, type Day } from '../../../shared/day.ts';
 import type { Garden } from '../../../shared/garden.ts';
 import { eventsBetween } from '../../../shared/season.ts';
+import { BedCard } from './bed-card';
 import { GardenData } from './garden-data';
 import { GardenMap, watchSize } from './garden-map';
+import { WeekCards } from './week-cards';
 import { dayWords, TODAY, weekdayOf } from './words';
 import { YearStrip } from './year-strip';
 
@@ -25,6 +30,12 @@ import { YearStrip } from './year-strip';
 export const REDUCED_MOTION = new InjectionToken<() => boolean>('REDUCED_MOTION', {
   providedIn: 'root',
   factory: () => () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+});
+
+// Whether the column of the cards stands under the map, as `map-page.css` puts it.
+export const NARROW = new InjectionToken<() => boolean>('NARROW', {
+  providedIn: 'root',
+  factory: () => () => window.matchMedia('(max-width: 959.98px)').matches,
 });
 
 const WEEK = 7;
@@ -46,7 +57,7 @@ interface Address {
 
 @Component({
   selector: 'app-map-page',
-  imports: [GardenMap, YearStrip],
+  imports: [BedCard, GardenMap, WeekCards, YearStrip],
   templateUrl: './map-page.html',
   styleUrl: './map-page.css',
   host: { '[style.--top-height]': 'topHeight() + "px"' },
@@ -57,6 +68,8 @@ export class MapPage {
   private readonly data = inject(GardenData);
   private readonly askToday = inject(TODAY);
   private readonly prefersLessMotion = inject(REDUCED_MOTION);
+  private readonly isNarrow = inject(NARROW);
+  private readonly injector = inject(Injector);
 
   protected readonly garden = this.data.garden;
   protected readonly state = this.data.state;
@@ -73,15 +86,15 @@ export class MapPage {
     () => this.chosenDay() ?? this.openingDay() ?? this.today(),
   );
   protected readonly bed = signal<string | null>(null);
+  protected readonly chosenBed = computed(() =>
+    this.garden()?.beds.find(({ id }) => id === this.bed()),
+  );
+  private readonly bedCard = viewChild(BedCard);
 
   protected readonly year = computed(() => this.day().slice(0, 4));
   protected readonly years = computed(() => {
     const garden = this.garden();
     return garden === null ? [] : yearsOf(garden, this.year());
-  });
-  protected readonly heading = computed(() => {
-    const garden = this.garden();
-    return garden === null ? 'Градина' : `${garden.name} ${this.year()}`;
   });
   protected readonly dayWords = computed(() => dayWords(this.day()));
   protected readonly weekday = computed(() => weekdayOf(this.day()));
@@ -112,9 +125,17 @@ export class MapPage {
         this.write({ ...this.written, bed: null }, true);
       }
     });
-    watchSize(this.top, (_, height) => this.topHeight.set(height));
+    // It is the document that scrolls, and the top may break into two rows at any width.
+    const { style } = inject(DOCUMENT).documentElement;
+    watchSize(this.top, (_, height) => {
+      this.topHeight.set(height);
+      // With its padding and its border, which the height that is told leaves out.
+      const whole = this.top().nativeElement.getBoundingClientRect().height;
+      style.setProperty('--top-reserve', `${whole}px`);
+    });
     inject(DestroyRef).onDestroy(() => {
       this.stopTimers();
+      style.removeProperty('--top-reserve');
     });
   }
 
@@ -146,6 +167,19 @@ export class MapPage {
     }
     this.bed.set(bed);
     this.write({ day: this.written.day, bed }, false);
+  }
+
+  // The map shows its choice at once, but a card may stand far below the one of the bed.
+  protected chooseBedInCard(bed: string): void {
+    if (bed !== this.bed()) {
+      this.chooseBed(bed);
+    }
+    if (this.isNarrow()) {
+      afterNextRender(
+        () => this.bedCard()?.bringIntoView(this.prefersLessMotion() ? 'instant' : 'smooth'),
+        { injector: this.injector },
+      );
+    }
   }
 
   protected togglePlay(): void {

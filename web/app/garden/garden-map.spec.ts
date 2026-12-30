@@ -160,6 +160,42 @@ describe('GardenMap', () => {
     expect(texts('.inside')).toEqual(['Ранна зора']);
   });
 
+  describe('the name of a planting that is only partly between wider ones', () => {
+    const tomatoes = garden.plantings.find(({ id }) => id === 'early-tomatoes') as Planting;
+    // Two rows of two in 60 cm, from 30 to 90 cm in width and from `y` to `y` + 50 cm in length.
+    const block = (id: string, y: number): Planting => ({
+      ...tomatoes,
+      id,
+      count: 4,
+      layout: { kind: 'grid', x: 30, y, columns: 2, rows: 2, columnGap: 60, rowGap: 50 },
+    });
+    // At 60, 100, 140 and 180 cm, with their mean at 120 cm.
+    const herbs: Planting = {
+      ...tomatoes,
+      id: 'herbs',
+      variety: 'thyme-stone',
+      count: 4,
+      layout: { kind: 'grid', x: 60, y: 60, columns: 1, rows: 4, columnGap: 40, rowGap: 40 },
+      spread: 25,
+    };
+    const named = async (...plantings: Planting[]): Promise<boolean> => {
+      const { texts } = await open({ garden: { ...garden, plantings: [...plantings, herbs] } });
+      return texts('.inside').includes('Мащерка');
+    };
+
+    it('is left out when half of its plants are, though its middle is in the gap', async () => {
+      expect(await named(block('north', 30), block('south', 180))).toBe(false);
+    });
+
+    it('stays when fewer than half of them are', async () => {
+      expect(await named(block('north', 30), block('south', 190))).toBe(true);
+    });
+
+    it('stays when one plant is between two wider plantings at once', async () => {
+      expect(await named(block('north', 30), block('also-north', 40))).toBe(true);
+    });
+  });
+
   it('writes the crops under a crate and a round bed, and that it is free', async () => {
     const { texts } = await open();
     expect(texts('.under')).toEqual(['Мащерка, Домат', 'Фасул', 'свободно', 'свободно']);

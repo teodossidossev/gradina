@@ -1,5 +1,8 @@
 import { InjectionToken } from '@angular/core';
 import type { Day } from '../../../shared/day.ts';
+import type { Bed, Crop, Garden, Planting, Variety } from '../../../shared/garden.ts';
+import { placesOf, type EventKind } from '../../../shared/season.ts';
+import { dottedLines } from './plants';
 
 // Keeps a number and what it counts on one line.
 export const NBSP = ' ';
@@ -65,4 +68,121 @@ export function dayWords(day: Day, months = MONTHS): string {
 
 export function weekdayOf(day: Day): string {
   return WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()] ?? '';
+}
+
+// A day outside the year on the page says its own year too.
+export function dayInYear(day: Day, year: string, months = SHORT_MONTHS): string {
+  const words = dayWords(day, months);
+  return day.startsWith(year) ? words : `${words}${NBSP}${day.slice(0, 4)}`;
+}
+
+export function daysFromTo(from: Day, to: Day, year: string, months = SHORT_MONTHS): string {
+  const [first, last] = [dayInYear(from, year, months), dayInYear(to, year, months)];
+  return from === to ? first : `${first}${NBSP}– ${last}`;
+}
+
+const DECIMALS = 2;
+
+// With a decimal comma and without zeros at the end.
+function numberWords(value: number, decimals = DECIMALS): string {
+  return new Intl.NumberFormat('bg', { maximumFractionDigits: decimals }).format(value);
+}
+
+const cm = (length: number): string => `${numberWords(length)}${NBSP}см`;
+
+export const countWords = (count: number): string => `${count}${NBSP}бр.`;
+
+// As exact as a forecast is: grams below a kilogram, one decimal below ten, also when it is a zero,
+// and whole ones from there. The rounded weight decides, so 999,6 g are „1,0 кг“ and 9,96 kg „10 кг“.
+export function weightWords(kg: number): string {
+  // The tiniest weight is still not nothing.
+  const grams = Math.max(1, Math.round(kg * 1000));
+  if (grams < 1000) {
+    return `${grams}${NBSP}г`;
+  }
+  const tenths = Math.round(kg * 10);
+  return tenths < 100
+    ? `${Math.floor(tenths / 10)},${tenths % 10}${NBSP}кг`
+    : `${numberWords(kg, 0)}${NBSP}кг`;
+}
+
+export function sizeWords({ kind, width, length, depth }: Bed): string {
+  const metres = (side: number): string => numberWords(Math.round(side) / 100);
+  const sides =
+    kind === 'round' ? `Ø${NBSP}${cm(width)}` : `${metres(length)} × ${metres(width)}${NBSP}м`;
+  return `${sides}, дълбочина ${cm(depth)}`;
+}
+
+// What happens with a planting, in the order of its days.
+export function seasonWords(planting: Planting, year: string): string {
+  const { seedlings, start, from, to, harvest } = planting;
+  return [
+    ...(seedlings === null ? [] : [`разсад от ${dayInYear(seedlings.sow, year)}`]),
+    `${start === 'sown' ? 'сее се' : 'засажда се'} ${dayInYear(from, year)}`,
+    ...(harvest === null ? [] : [`бере се ${daysFromTo(harvest.from, harvest.to, year)}`]),
+    ...(to === null ? ['остава'] : []),
+  ].join(', ');
+}
+
+// Less than these words can show.
+const HAIR = 0.5 / 10 ** DECIMALS;
+
+// Where in its bed each plant comes.
+export function layoutWords(bed: Bed, planting: Planting): string {
+  const { layout } = planting;
+  const places = placesOf(bed, planting);
+  const [first] = places;
+  if (layout.kind === 'ring') {
+    if (layout.radius === 0) {
+      return 'в средата';
+    }
+    return places.length > 1
+      ? `в кръг на ${cm(layout.radius)} от средата`
+      : `на ${cm(layout.radius)} северно от средата`;
+  }
+  if (first !== undefined && places.length === 1) {
+    const isInTheMiddle =
+      Math.abs(first.x - bed.width / 2) < HAIR && Math.abs(first.y - bed.length / 2) < HAIR;
+    return isInTheMiddle
+      ? 'в средата'
+      : `на ${cm(first.x)} от западния край и ${cm(first.y)} от северния край`;
+  }
+  const { columnGap, rowGap } = layout;
+  const columns = new Set(places.map(({ x }) => x)).size;
+  const rows = new Set(places.map(({ y }) => y)).size;
+  if (columns === 1 || rows === 1) {
+    return `на ${cm(columns === 1 ? rowGap : columnGap)} един от друг`;
+  }
+  // The plants of a row stand nearer to each other than the rows.
+  const [inRow, betweenRows, count] =
+    columnGap <= rowGap ? [columnGap, rowGap, rows] : [rowGap, columnGap, columns];
+  return dottedLines(bed, planting) === null
+    ? `на ${cm(inRow)} един от друг, ${count}${NBSP}реда на ${cm(betweenRows)}`
+    : `в редове през ${cm(betweenRows)}`;
+}
+
+export const EVENT_WORDS: Record<EventKind, string> = {
+  sow_seedlings: 'Засей разсад',
+  sow: 'Засей',
+  plant: 'Разсади',
+  harvest: 'Започни да береш',
+  clear: 'Освободи',
+};
+
+export interface Sort {
+  crop: Crop;
+  variety: Variety;
+}
+
+export const sortWords = ({ crop, variety }: Sort): string => `${crop.name} ${variety.name}`;
+
+// Every variety with its crop, by the id of the variety.
+export function sortsOf({ crops, varieties }: Garden): Map<string, Sort> {
+  const cropOf = new Map(crops.map((crop) => [crop.id, crop]));
+  return new Map(
+    varieties.flatMap((variety): [string, Sort][] => {
+      const crop = cropOf.get(variety.crop);
+      return crop === undefined ? [] : [[variety.id, { crop, variety }]];
+    }),
+  );
 }

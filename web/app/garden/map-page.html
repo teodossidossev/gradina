@@ -1,7 +1,15 @@
 <header #top class="top">
   <div class="line">
-    <h1>{{ heading() }}</h1>
-    @if (garden()) {
+    <!-- The list of the years shows the year when there is one, and the heading still says it. -->
+    <div class="title">
+      <h1>
+        @if (garden(); as garden) {
+          {{ garden.name }}
+          <span [class.visually-hidden]="years().length > 1">{{ year() }}</span>
+        } @else {
+          Градина
+        }
+      </h1>
       @if (years().length > 1) {
         <select aria-label="Година" (change)="chooseYear($event)">
           @for (one of years(); track one) {
@@ -9,6 +17,8 @@
           }
         </select>
       }
+    </div>
+    @if (garden()) {
       <p class="day">
         <span class="date">{{ dayWords() }}</span>
         <span class="weekday">{{ weekday() }}</span>
@@ -64,18 +74,29 @@
   </div>
 
   @if (garden(); as garden) {
-    <div class="card map">
-      <app-garden-map
-        [garden]="garden"
-        [day]="day()"
-        [chosen]="bed()"
-        (chosenChange)="chooseBed($event)"
-      />
+    <div class="columns">
+      <div>
+        <div class="card map">
+          <app-garden-map
+            [garden]="garden"
+            [day]="day()"
+            [chosen]="bed()"
+            (chosenChange)="chooseBed($event)"
+          />
+        </div>
+        <ul class="card legend" aria-label="Цветовете">
+          <li><span class="colour seedling"></span>расте като разсад</li>
+          <li><span class="colour growing"></span>в лехата</li>
+          <li><span class="colour picking"></span>бере се</li>
+          <li><span class="colour frost"></span>може да има слана</li>
+        </ul>
+      </div>
+      <div class="cards">
+        @if (chosenBed(); as bed) {
+          <app-bed-card [garden]="garden" [bed]="bed" [day]="day()" (closed)="chooseBed(null)" />
+        }
+        <app-week-cards [garden]="garden" [day]="day()" (bedChosen)="chooseBedInCard($event)" />
+      </div>
     </div>
-    <ul class="card legend" aria-label="Цветовете на лентата">
-      <li><span class="colour standing"></span>в лехата</li>
-      <li><span class="colour picked"></span>бере се</li>
-      <li><span class="colour frost"></span>може да има слана</li>
-    </ul>
   }
 </div>

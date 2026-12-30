@@ -95,6 +95,73 @@ test('a bed is chosen and given up with a click and with the keyboard', async ({
   await expect(west).toHaveAttribute('aria-pressed', 'false');
 });
 
+test('a bed is chosen from the work of the week, tells its year and is given up', async ({
+  page,
+}) => {
+  await page.goto('/?day=2027-04-08');
+  const work = page.getByRole('region', { name: 'Тази седмица' }).getByRole('listitem');
+  await work
+    .filter({ hasText: 'Домат Ранна зора' })
+    .getByRole('button', { name: 'Оранжерия запад' })
+    .click();
+  await expect(page).toHaveURL('/?day=2027-04-08&bed=greenhouse-west');
+
+  const card = page.getByRole('region', { name: 'Оранжерия запад' });
+  await expect(card.getByRole('heading', { level: 3 })).toHaveText([
+    'Маруля Пролетна роза',
+    'Домат Ранна зора',
+    'Домат Есенна жарава',
+    'Маруля Снежна глава',
+  ]);
+  await expect(card.getByRole('listitem').locator('.disc')).toHaveText(['1', '2', '3', '4']);
+  // Only the early tomatoes stand there on this day, with the number that they have in the list.
+  await expect(card.getByRole('img').locator('.disc')).toHaveText(['2']);
+
+  await card.getByRole('button', { name: 'Цялата градина' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page).toHaveURL('/?day=2027-04-08');
+});
+
+// The last planting once more a year later, which brings the list of years into the top.
+const twoYears: Garden = {
+  ...garden,
+  plantings: [
+    ...garden.plantings,
+    {
+      ...garden.plantings.at(-1)!,
+      id: 'next',
+      seedlings: null,
+      from: '2028-04-08',
+      to: null,
+      harvest: null,
+    },
+  ],
+};
+
+for (const [where, width, body] of [
+  ['on a phone', 390, garden],
+  ['on a phone with a list of years, under a top of two rows', 390, twoYears],
+  ['on a tablet, under a top of two rows', 768, garden],
+] as const) {
+  test(`a bed that is chosen in a card comes into view ${where}`, async ({ page }) => {
+    // Without a movement the page is where it stays as soon as the heading has the focus.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.route('**/api/garden', (route) => route.fulfill(answerOf(body)));
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/?day=2027-06-28');
+    await page
+      .getByRole('region', { name: 'Бере се сега' })
+      .getByRole('button', { name: 'Мащерка' })
+      .click();
+    const heading = page.getByRole('heading', { name: 'Кръгла леха запад' });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    const top = (await page.locator('header.top').boundingBox())!;
+    const card = (await page.locator('app-bed-card').boundingBox())!;
+    expect(card.y).toBeGreaterThanOrEqual(top.y + top.height);
+  });
+}
+
 test('a change that arrives shows the new garden and keeps the day and the bed', async ({
   page,
 }) => {
@@ -282,9 +349,17 @@ for (const [width, height] of [
 ] as const) {
   test(`at ${width} px nothing scrolls sideways and no name covers another`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    for (const day of ['2027-04-02', '2027-06-28', '2027-10-20']) {
-      await page.goto(`/?day=${day}`);
+    for (const address of [
+      '/?day=2027-04-02',
+      '/?day=2027-06-28',
+      '/?day=2027-10-20',
+      '/?day=2027-06-28&bed=greenhouse-west',
+      '/?day=2027-06-28&bed=open-bed',
+      '/?day=2027-06-28&bed=round-west',
+    ]) {
+      await page.goto(address);
       await expect(page.getByRole('group', { name: 'Карта на градината' })).toBeVisible();
+      await expect(page.locator('app-bed-card')).toHaveCount(address.includes('bed') ? 1 : 0);
       await lettersAreThere(page);
       const { sideways, covered, names } = await page.evaluate(() => {
         const root = document.documentElement;

@@ -6,6 +6,7 @@ import {
   eventsBetween,
   pickedBetween,
   placesOf,
+  plantingsOfYear,
   stageOn,
   standingOn,
   type Place,
@@ -125,6 +126,34 @@ test('a bed holds what is in it on that day, not its seedlings and not other bed
   assert.deepEqual(idsOn('2027-04-08'), ['stays', 'tomatoes']);
   assert.deepEqual(idsOn('2027-09-30'), ['stays', 'tomatoes']);
   assert.deepEqual(idsOn('2027-10-01'), ['stays']);
+});
+
+test('the plantings of a year in a bed come by their first day, not those of other beds', () => {
+  const garden = gardenOf([
+    { ...tomatoes, id: 'second', from: '2027-05-01' },
+    { ...tomatoes, id: 'elsewhere', bed: 'other' },
+    { ...tomatoes, id: 'also-second', from: '2027-05-01' },
+    { ...tomatoes, id: 'first', seedlings: null, from: '2027-02-01' },
+  ]);
+  assert.deepEqual(
+    plantingsOfYear(garden, 'round', '2027').map(({ id }) => id),
+    ['first', 'second', 'also-second'],
+  );
+});
+
+test('one day in the bed, or as seedlings, makes a planting one of the year', () => {
+  const yearsOf = (planting: Partial<Planting>) =>
+    ['2026', '2027', '2028', '2029'].filter(
+      (year) => plantingsOfYear(gardenOf([{ ...tomatoes, ...planting }]), 'round', year).length > 0,
+    );
+  const sown = { seedlings: null, harvest: null };
+  assert.deepEqual(yearsOf({ ...sown, from: '2027-01-01', to: '2027-12-31' }), ['2027']);
+  assert.deepEqual(yearsOf({ ...sown, from: '2026-12-31', to: '2027-06-01' }), ['2026', '2027']);
+  assert.deepEqual(yearsOf({ ...sown, from: '2027-06-01', to: '2028-01-01' }), ['2027', '2028']);
+  assert.deepEqual(yearsOf({ ...sown, from: '2027-06-01', to: null }), ['2027', '2028', '2029']);
+  // Only its seedlings grow in 2026.
+  assert.deepEqual(yearsOf({ seedlings: { sow: '2026-12-31', count: 8 } }), ['2026', '2027']);
+  assert.deepEqual(yearsOf({ seedlings: { sow: '2027-01-01', count: 8 } }), ['2027']);
 });
 
 test('events come by day, then by kind, then in the order of the garden', () => {

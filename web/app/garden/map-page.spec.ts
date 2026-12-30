@@ -10,7 +10,7 @@ import type { Garden } from '../../../shared/garden.ts';
 import sample from '../../../samples/garden.json';
 import { EVENT_SOURCE } from './garden-data';
 import { TEXT_WIDTH } from './garden-map';
-import { MapPage, REDUCED_MOTION } from './map-page';
+import { MapPage, NARROW, REDUCED_MOTION } from './map-page';
 import { TODAY } from './words';
 
 const garden = sample as Garden;
@@ -44,7 +44,7 @@ describe('MapPage', () => {
 
   async function openEmpty(
     url: string,
-    { today = '2027-06-28', lessMotion = false } = {},
+    { today = '2027-06-28', lessMotion = false, narrow = false } = {},
   ): Promise<void> {
     line = Object.assign(new EventTarget(), { close: () => undefined });
     TestBed.configureTestingModule({
@@ -60,6 +60,7 @@ describe('MapPage', () => {
         { provide: TEXT_WIDTH, useValue: (text: string) => text.length / 2 },
         { provide: TODAY, useValue: () => today },
         { provide: REDUCED_MOTION, useValue: () => lessMotion },
+        { provide: NARROW, useValue: () => narrow },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -71,7 +72,7 @@ describe('MapPage', () => {
 
   async function open(
     url: string,
-    options: { today?: string; lessMotion?: boolean; garden?: Garden } = {},
+    options: { today?: string; lessMotion?: boolean; narrow?: boolean; garden?: Garden } = {},
   ): Promise<void> {
     await openEmpty(url, options);
     await answer(options.garden ?? garden);
@@ -282,6 +283,96 @@ describe('MapPage', () => {
       list.dispatchEvent(new Event('change'));
       await pass(300);
       expect(address()).toBe('/?day=2027-02-28');
+    });
+
+    it('stands in the place of the year, which the heading still tells once', async () => {
+      await open('/?day=2027-06-28', { garden: twoYears });
+      const list = page.querySelector('select') as HTMLSelectElement;
+      const hidden = () => textOf('h1 .visually-hidden');
+      expect(textOf('h1')).toBe('Примерна градина 2027');
+      expect([hidden(), list.value]).toEqual(['2027', '2027']);
+      expect(page.querySelector('h1')?.nextElementSibling).toBe(list);
+
+      list.value = '2028';
+      list.dispatchEvent(new Event('change'));
+      await pass(300);
+      expect(textOf('h1')).toBe('Примерна градина 2028');
+      expect([hidden(), list.value]).toEqual(['2028', '2028']);
+    });
+
+    it('leaves the year in sight in the heading when there is only one', async () => {
+      await open('/');
+      expect(textOf('h1')).toBe('Примерна градина 2027');
+      expect(page.querySelector('h1 .visually-hidden')).toBeNull();
+    });
+  });
+
+  describe('choosing a bed in a card', () => {
+    // Where the page moved, and how.
+    let moves: [string, unknown][];
+
+    beforeEach(() => {
+      moves = [];
+      // jsdom has no layout and so no such function.
+      Element.prototype.scrollIntoView = function (options) {
+        moves.push([this.tagName.toLowerCase(), (options as ScrollIntoViewOptions).behavior]);
+      };
+    });
+
+    afterEach(() => {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    });
+
+    const cards = (): string[] =>
+      [...page.querySelectorAll('.cards h2')].map((heading) => heading.textContent ?? '');
+
+    it('opens its card and is written into the address, as on the map', async () => {
+      await open('/?day=2027-04-08');
+      expect(cards()).toEqual(['Тази седмица', 'Разсад вкъщи', 'Бере се сега']);
+      await press('Оранжерия запад');
+      expect(cards()).toEqual(['Оранжерия запад', 'Тази седмица', 'Разсад вкъщи', 'Бере се сега']);
+      expect(chosenBed()).toBe('Оранжерия запад');
+      expect(writes()).toEqual(['/?day=2027-04-08&bed=greenhouse-west']);
+
+      await press('Цялата градина');
+      expect(cards()[0]).toBe('Тази седмица');
+      expect(chosenBed()).toBeUndefined();
+      expect(address()).toBe('/?day=2027-04-08');
+    });
+
+    it('leaves a wide page and its focus where they are', async () => {
+      await open('/?day=2027-04-08');
+      await press('Оранжерия запад');
+      expect(moves).toEqual([]);
+      expect(document.activeElement?.tagName).not.toBe('H2');
+    });
+
+    it('moves a narrow page to the card, with the focus on its heading', async () => {
+      await open('/?day=2027-04-08', { narrow: true });
+      await press('Оранжерия запад');
+      expect(moves).toEqual([['app-bed-card', 'smooth']]);
+      expect(document.activeElement).toBe(page.querySelector('app-bed-card h2'));
+    });
+
+    it('moves it at once when the reader prefers less motion', async () => {
+      await open('/?day=2027-04-08', { narrow: true, lessMotion: true });
+      await press('Оранжерия запад');
+      expect(moves).toEqual([['app-bed-card', 'instant']]);
+    });
+
+    it('comes back to the card of a bed that is chosen already, without a new entry', async () => {
+      await open('/?day=2027-04-08&bed=greenhouse-west', { narrow: true });
+      await press('Оранжерия запад');
+      expect(moves).toEqual([['app-bed-card', 'smooth']]);
+      expect(chosenBed()).toBe('Оранжерия запад');
+      expect(writes()).toEqual([]);
+    });
+
+    it('leaves a narrow page at the map when the bed is chosen there', async () => {
+      await open('/?day=2027-04-08', { narrow: true });
+      await clickBed('Оранжерия запад');
+      expect(cards()[0]).toBe('Оранжерия запад');
+      expect(moves).toEqual([]);
     });
   });
 
