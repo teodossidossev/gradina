@@ -77,10 +77,11 @@
   --control-width: 40px;
   --control-padding: var(--space-3);
 
-  /* The top of the page. The day is as wide as the longest one, and so is the button that plays. */
+  /* The top of the page. The day is as wide as the longest one, and so is the button that plays.
+     The page puts the real height of its top in the place of the reserve. */
   --page-side: var(--space-5);
   --page-top: var(--space-3);
-  --top-reserve: 9rem;
+  --top-reserve: 8rem;
   --day-width: 21.25rem;
   --play-width: 9.75rem;
 
@@ -98,6 +99,34 @@
   --swatch-width: 18px;
   --swatch-height: 10px;
 
+  /* The column of cards beside the map. */
+  --column-least: 330px;
+  --column-most: 400px;
+  --column: clamp(var(--column-least), 28vw, var(--column-most));
+  --card-title-size: 1.25rem;
+  --small-size: 0.9375rem;
+  --link-height: 24px;
+  --when-width: 5.5rem;
+  --dot: 12px;
+
+  /* The bed from near: the lawn around it, its ruler, and the number of a planting on a white disc. */
+  --close-up-height: 150px;
+  --close-up-top: 32px;
+  --close-up-side: 20px;
+  --ruler-tick: 5px;
+  --ruler-gap: 3px;
+  --ruler-letters: 0.75rem;
+  --disc: var(--card);
+  --disc-size: 20px;
+  --disc-letters: 0.75rem;
+
+  /* The year of a planting as a line with the mark of the day, and how much of its colours is seen,
+     also when it is not in the bed. */
+  --season-height: 8px;
+  --season-mark: 16px;
+  --season-share: 1;
+  --pale-share: 0.5;
+
   color-scheme: light;
   background: var(--paper);
   color: var(--ink);
@@ -106,7 +135,7 @@
   line-height: 1.45;
 
   /* The top of a page stays in view and must not cover what the keyboard reaches. */
-  scroll-padding-top: var(--top-reserve);
+  scroll-padding-top: calc(var(--top-reserve) + var(--space-3));
 }
 
 @media (max-width: 1199.98px) {
@@ -169,6 +198,43 @@ select:hover {
   border: var(--line-thin) solid var(--line);
   border-radius: var(--corner-card);
   background: var(--card);
+}
+
+/* A button that reads as a part of the text. */
+.link {
+  min-height: var(--link-height);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font-size: var(--small-size);
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.link:hover {
+  color: var(--ink);
+}
+
+/* The number of a planting, in the drawing of its bed and in the list below it. */
+.disc {
+  display: inline-block;
+  box-sizing: border-box;
+  flex: none;
+  min-width: var(--disc-size);
+  height: var(--disc-size);
+  padding: 0 var(--line-thick);
+  border: var(--line-thin) solid var(--ink);
+  border-radius: calc(var(--disc-size) / 2);
+  background: var(--disc);
+  color: var(--ink);
+  font-size: var(--disc-letters);
+  font-weight: 700;
+  line-height: calc(var(--disc-size) - 2 * var(--line-thin));
+  text-align: center;
 }
 
 /* Where the names on the map are measured before they are drawn. */

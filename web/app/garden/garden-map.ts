@@ -14,10 +14,10 @@ import {
   type Signal,
 } from '@angular/core';
 import type { Day } from '../../../shared/day.ts';
-import type { Bed, Crop, Garden, Planting, Structure, Variety } from '../../../shared/garden.ts';
+import type { Bed, Crop, Garden, Planting, Structure } from '../../../shared/garden.ts';
 import { placesOf, stageOn, standingOn, type Place } from '../../../shared/season.ts';
 import { dottedLines, lineColourOf, Plant, widthOn, type DottedLine } from './plants';
-import { NBSP } from './words';
+import { NBSP, sortsOf, sortWords, type Sort } from './words';
 
 const METRE = 100;
 const FREE = 'свободно';
@@ -142,7 +142,7 @@ interface StructureView extends Structure {
   trunk: number;
 }
 
-interface PlantingView {
+export interface PlantingView {
   id: string;
   crop: Crop;
   ripe: boolean;
@@ -153,13 +153,16 @@ interface PlantingView {
   transforms: string[];
 }
 
-interface BedView extends Bed {
-  label: string;
-  plantings: PlantingView[];
+interface BedShape {
   // The radius of its corners, which makes a circle of a round one.
   rounding: number;
   // The thickness of its boards.
   edge: number;
+}
+
+interface BedView extends Bed, BedShape {
+  label: string;
+  plantings: PlantingView[];
   reach: Reach;
 }
 
@@ -171,10 +174,8 @@ interface Reach {
   bottom: number;
 }
 
-interface Growing {
+interface Growing extends Sort {
   planting: Planting;
-  crop: Crop;
-  variety: Variety;
 }
 
 // Tells the size of an element of the component, now and whenever it changes.
@@ -287,15 +288,13 @@ export class GardenMap {
 
   private readonly growing = computed(() => {
     const garden = this.garden();
-    const crops = new Map(garden.crops.map((crop) => [crop.id, crop]));
-    const varieties = new Map(garden.varieties.map((variety) => [variety.id, variety]));
+    const sorts = sortsOf(garden);
     return new Map(
       garden.beds.map((bed) => [
         bed.id,
         standingOn(garden, bed.id, this.day()).flatMap((planting): Growing[] => {
-          const variety = varieties.get(planting.variety);
-          const crop = variety && crops.get(variety.crop);
-          return variety && crop ? [{ planting, variety, crop }] : [];
+          const sort = sorts.get(planting.variety);
+          return sort === undefined ? [] : [{ planting, ...sort }];
         }),
       ]),
     );
@@ -306,10 +305,9 @@ export class GardenMap {
       const growing = this.growing().get(bed.id) ?? [];
       return {
         ...bed,
+        ...shapeOf(bed),
         label: `${bed.name}: ${growing.map((one) => labelOf(bed, one)).join('; ') || FREE}`,
         plantings: growing.map((one) => plantingView(bed, one, this.day())),
-        rounding: bed.kind === 'round' ? bed.width / 2 : 2,
-        edge: Math.min(5, Math.min(bed.width, bed.length) / 10),
         reach: reachOf(bed, beds, FINGER / this.scale()),
       };
     }),
@@ -347,11 +345,23 @@ export class GardenMap {
   }
 }
 
-function labelOf(bed: Bed, { planting, crop, variety }: Growing): string {
-  return `${crop.name} ${variety.name}, ${placesOf(bed, planting).length} бр.`;
+function labelOf(bed: Bed, { planting, ...sort }: Growing): string {
+  return `${sortWords(sort)}, ${placesOf(bed, planting).length} бр.`;
 }
 
-function plantingView(bed: Bed, { planting, crop }: Growing, day: Day): PlantingView {
+export function shapeOf({ kind, width, length }: Bed): BedShape {
+  return {
+    rounding: kind === 'round' ? width / 2 : 2,
+    edge: Math.min(5, Math.min(width, length) / 10),
+  };
+}
+
+// How a planting is drawn, from its bed's north-west corner.
+export function plantingView(
+  bed: Bed,
+  { planting, crop }: Pick<Growing, 'planting' | 'crop'>,
+  day: Day,
+): PlantingView {
   const width = widthOn(planting, day);
   const lines = dottedLines(bed, planting);
   return {
@@ -542,22 +552,22 @@ function trunkOf({ width, length }: Structure): number {
   return between(Math.min(width, length) / 24, 3, 12);
 }
 
-// The names of what stands in a raised bed, each in the middle of its plants.
+// The names of what stands in a raised bed, each in the middle of its plants. One of which at least
+// half stands among wider plants gets none, since its name would cover theirs.
 function namesIn(bed: Bed, growing: Growing[], naming: Naming): (Name & { id: string })[] {
   const { garden, size } = naming;
   const spots = growing.map((one) => {
     const places = placesOf(bed, one.planting);
-    return { ...one, places, middle: middleOf(places) };
+    return { ...one, places, box: boxAround(places) };
   });
   return spots
-    .filter(
-      ({ planting, middle }) =>
-        !spots.some(
-          (other) =>
-            other.planting.spread > planting.spread && isInTheBoxAround(middle, other.places),
-        ),
-    )
-    .map(({ planting, crop, variety, middle }) => {
+    .filter(({ planting, places }) => {
+      const wider = spots.filter((other) => other.planting.spread > planting.spread);
+      const among = places.filter((place) => wider.some(({ box }) => isIn(box, place)));
+      return among.length < places.length / 2;
+    })
+    .map(({ planting, crop, variety, places }) => {
+      const middle = middleOf(places);
       const several = garden.varieties.filter((one) => one.crop === crop.id).length > 1;
       return {
         id: planting.id,
@@ -581,20 +591,17 @@ function middleOf(places: Place[]): Place {
   return { x: mean(places.map(({ x }) => x)), y: mean(places.map(({ y }) => y)) };
 }
 
-function isInTheBoxAround({ x, y }: Place, places: Place[]): boolean {
-  const isWithin = (value: number, values: number[]): boolean =>
-    value >= Math.min(...values) - HAIR && value <= Math.max(...values) + HAIR;
-  return (
-    isWithin(
-      x,
-      places.map((place) => place.x),
-    ) &&
-    isWithin(
-      y,
-      places.map((place) => place.y),
-    )
-  );
+function boxAround(places: Place[]): Box {
+  const [xs, ys] = [places.map(({ x }) => x), places.map(({ y }) => y)];
+  const [x, y] = [Math.min(...xs), Math.min(...ys)];
+  return { x, y, width: Math.max(...xs) - x, length: Math.max(...ys) - y };
 }
+
+const isIn = (box: Box, { x, y }: Place): boolean =>
+  x >= box.x - HAIR &&
+  x <= box.x + box.width + HAIR &&
+  y >= box.y - HAIR &&
+  y <= box.y + box.length + HAIR;
 
 const isNamedBelow = ({ kind }: Bed): boolean => kind !== 'raised';
 

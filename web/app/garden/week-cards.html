@@ -1,0 +1,59 @@
+<section class="card week" aria-labelledby="week-heading">
+  <h2 id="week-heading">Тази седмица</h2>
+  <p class="days">{{ weekWords() }}</p>
+  @if (events().length > 0) {
+    <ul class="lines">
+      @for (event of events(); track event.id) {
+        <li>
+          <span class="when">{{ event.when }}</span>
+          <div>
+            <p>
+              <strong>{{ event.what }}</strong> {{ event.about }}
+            </p>
+            <button type="button" class="link" (click)="bedChosen.emit(event.bed)">
+              {{ event.bedWords }}
+            </button>
+          </div>
+        </li>
+      }
+    </ul>
+  } @else {
+    <p class="nothing">Няма работа по плана. {{ next() }}</p>
+  }
+</section>
+
+@if (seedlings().length > 0) {
+  <section class="card seedlings" aria-labelledby="seedlings-heading">
+    <h2 id="seedlings-heading">Разсад вкъщи</h2>
+    <ul class="lines">
+      @for (one of seedlings(); track one.id) {
+        <li>
+          <span class="when">{{ one.until }}</span>
+          <div>
+            <p>{{ one.name }}, {{ one.amount }}</p>
+            <button type="button" class="link" (click)="bedChosen.emit(one.bed)">
+              {{ one.bedWords }}
+            </button>
+          </div>
+        </li>
+      }
+    </ul>
+  </section>
+}
+
+<section class="card picking" aria-labelledby="picking-heading">
+  <h2 id="picking-heading">Бере се сега</h2>
+  @if (picked().length > 0) {
+    <ul class="crops">
+      @for (crop of picked(); track crop.id) {
+        <li>
+          <button type="button" (click)="bedChosen.emit(crop.bed)">
+            <span class="dot" [style.background-color]="crop.colour"></span>{{ crop.name }}
+          </button>
+        </li>
+      }
+    </ul>
+  } @else {
+    <p class="nothing">{{ nothingPicked() }}</p>
+  }
+</section>
