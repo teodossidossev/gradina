@@ -1,0 +1,53 @@
+{
+  "name": "gradina",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "npm@12.2.3",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server/main.ts",
+    "dev": "ng serve",
+    "build": "ng build",
+    "typecheck": "tsc -p tsconfig.node.json",
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test:node": "node --test \"shared/**/*.test.ts\" \"server/**/*.test.ts\"",
+    "test:web": "ng test --watch=false",
+    "test:browser": "playwright test",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run test:node && npm run test:web && npm run build && npm run test:browser"
+  },
+  "dependencies": {
+    "@angular/common": "22.3.4",
+    "@angular/compiler": "22.3.4",
+    "@angular/core": "22.3.4",
+    "@angular/forms": "22.3.4",
+    "@angular/platform-browser": "22.3.4",
+    "@angular/router": "22.3.4",
+    "@modelcontextprotocol/node": "2.1.3",
+    "@modelcontextprotocol/server": "2.6.0",
+    "rxjs": "7.8.2",
+    "tslib": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@angular/build": "22.3.2",
+    "@angular/cli": "22.3.2",
+    "@angular/compiler-cli": "22.3.4",
+    "@eslint/js": "10.0.1",
+    "@modelcontextprotocol/client": "2.6.0",
+    "@playwright/test": "1.65.0",
+    "@types/node": "24.19.5",
+    "angular-eslint": "22.9.0",
+    "eslint": "10.17.0",
+    "jsdom": "31.3.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.73.0",
+    "vitest": "5.1.2"
+  }
+}
