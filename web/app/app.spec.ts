@@ -1,13 +1,20 @@
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { App } from './app';
 
+@Component({ selector: 'app-test-page', template: 'Страница за проба' })
+class TestPage {}
+
 describe('App', () => {
-  it('names the site', async () => {
-    TestBed.configureTestingModule({ providers: [provideRouter([])] });
+  it('shows the page of the address as the main part of the site', async () => {
+    TestBed.configureTestingModule({
+      providers: [provideRouter([{ path: '', component: TestPage }])],
+    });
     const fixture = TestBed.createComponent(App);
+    await TestBed.inject(Router).navigateByUrl('/');
     await fixture.whenStable();
-    const page = fixture.nativeElement as HTMLElement;
-    expect(page.querySelector('h1')?.textContent).toBe('Градина');
+    const site = fixture.nativeElement as HTMLElement;
+    expect(site.querySelector('main')?.textContent).toContain('Страница за проба');
   });
 });

@@ -1,0 +1,48 @@
+<div class="drawing" aria-hidden="true">
+  <svg [attr.viewBox]="'0 0 ' + days() + ' 100'" preserveAspectRatio="none">
+    @for (span of frost(); track $index) {
+      <rect class="frost" [attr.x]="span.x" [attr.width]="span.width" y="0" height="100" />
+    }
+    @for (column of columns(); track column.x) {
+      <rect
+        class="standing"
+        [attr.x]="column.x"
+        [attr.y]="100 - column.standing"
+        [attr.width]="column.width - gap"
+        [attr.height]="column.standing"
+      />
+      <rect
+        class="picked"
+        [attr.x]="column.x"
+        [attr.y]="100 - column.picked"
+        [attr.width]="column.width - gap"
+        [attr.height]="column.picked"
+      />
+    }
+  </svg>
+  @for (month of months(); track month.start) {
+    <span
+      class="month"
+      [class.chosen]="$index === chosenMonth()"
+      [style.--start]="month.start"
+      [style.--width]="month.width"
+    >
+      <span class="long">{{ month.name }}</span>
+      <span class="short">{{ month.short }}</span>
+    </span>
+  }
+  @if (todayIndex() !== null) {
+    <span class="today" [style.--day]="todayIndex()"></span>
+  }
+</div>
+<input
+  type="range"
+  min="0"
+  [max]="days() - 1"
+  step="1"
+  [value]="index()"
+  aria-label="Ден от годината"
+  [attr.aria-valuetext]="words()"
+  (input)="choose($event)"
+/>
+<span class="chosen-day" aria-hidden="true" [style.--day]="index()"></span>
