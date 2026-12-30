@@ -8,14 +8,46 @@ test('without settings the site has its usual port and folder, and nobody else h
   const usual = {
     port: 8791,
     data: join(homedir(), '.local/share/gradina'),
+    copies: join(homedir(), '.local/share/gradina/copies'),
     hosts: [],
     owners: [],
+    commit: null,
   };
   assert.deepEqual(readSettings({}), usual);
   assert.deepEqual(
-    readSettings({ GRADINA_PORT: '', GRADINA_DATA: '', GRADINA_HOSTS: '', GRADINA_OWNERS: '' }),
+    readSettings({
+      GRADINA_PORT: '',
+      GRADINA_DATA: '',
+      GRADINA_COPIES: '',
+      GRADINA_HOSTS: '',
+      GRADINA_OWNERS: '',
+      GRADINA_COMMIT: '',
+    }),
     usual,
   );
+});
+
+test('the copies are beside the data until they get a folder of their own', () => {
+  const data = '/srv/garden';
+  assert.equal(readSettings({ GRADINA_DATA: data }).copies, '/srv/garden/copies');
+  const copiesIn = (folder: string) =>
+    readSettings({ GRADINA_DATA: data, GRADINA_COPIES: folder }).copies;
+  assert.equal(copiesIn('/mnt/other disk/garden'), '/mnt/other disk/garden');
+  assert.equal(copiesIn('~/copies'), join(homedir(), 'copies'));
+  assert.throws(() => copiesIn('copies'), /^Error: GRADINA_COPIES .+\.$/);
+});
+
+test('a folder is told without detours', () => {
+  const { data, copies } = readSettings({
+    GRADINA_DATA: '/srv/other/../garden/',
+    GRADINA_COPIES: '~/./copies//garden',
+  });
+  assert.equal(data, '/srv/garden');
+  assert.equal(copies, join(homedir(), 'copies/garden'));
+});
+
+test('the commit of the installation is known when it was given', () => {
+  assert.equal(readSettings({ GRADINA_COMMIT: '0a1b2c3' }).commit, '0a1b2c3');
 });
 
 test('hosts and owners are lists with commas', () => {

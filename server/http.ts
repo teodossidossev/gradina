@@ -1,15 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
-import { gardenApi, sendJson, type GardenApi } from './api.ts';
+import { gardenApi, sendJson, type ApiOptions, type GardenApi } from './api.ts';
 import { gardenMcp, type GardenMcp } from './mcp.ts';
-import type { Store } from './store.ts';
 import { isKnownHost, visitorOf } from './visitor.ts';
 
-export interface SiteOptions {
+export interface SiteOptions extends ApiOptions {
   // The folder with the built site.
   web: string;
-  store: Store;
   // Further host names under which the site is opened.
   hosts: string[];
   // The Tailscale logins that may change the garden.
