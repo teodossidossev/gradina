@@ -1,3 +1,4 @@
+import { HttpClient } from '@angular/common/http';
 import {
   afterNextRender,
   Component,
@@ -8,7 +9,10 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { catchError, map, of } from 'rxjs';
 import { addDays, daysBetween, type Day } from '../../../shared/day.ts';
+import { temperatureWords, type ForecastDay } from '../../../shared/weather.ts';
 import {
   lateWorks,
   weekAround,
@@ -19,7 +23,15 @@ import {
 } from '../../../shared/works.ts';
 import { DayBar, firstDayOf, lastDayOf, PageDay, WEEK } from '../garden/day-bar';
 import { GardenData } from '../garden/garden-data';
-import { monthOf, MONTHS, NBSP, nearDaysWords, nothingToDoWords } from '../garden/words';
+import {
+  dayWords,
+  monthOf,
+  MONTHS,
+  NBSP,
+  nearDaysWords,
+  nothingToDoWords,
+  weekdayOf,
+} from '../garden/words';
 import { SiteNav } from '../site-nav';
 import { PageTicks, WorkList } from '../works/work-list';
 
@@ -27,6 +39,8 @@ const LAST_YEAR = 9999;
 
 // More late works than these would push the week of today out of view.
 const MOST_LATE_ROWS = 3;
+
+const SHORT_WEEKDAY = new Intl.DateTimeFormat('bg', { weekday: 'short', timeZone: 'UTC' });
 
 // A week as it stands on the page, which ends with the year and begins with it.
 interface WeekOfYear extends Week {
@@ -61,6 +75,31 @@ export class CalendarPage {
   protected readonly openNotes = signal<ReadonlySet<string>>(new Set());
   private readonly dayBar = viewChild.required(DayBar);
   protected readonly topHeight = signal(0);
+
+  // Without a forecast the page has no word about it, so a failed request is an empty one.
+  private readonly forecast = toSignal(
+    inject(HttpClient)
+      .get<{ days: ForecastDay[] }>('/api/weather')
+      .pipe(
+        map(({ days }) => days),
+        catchError(() => of([])),
+      ),
+    { initialValue: [] },
+  );
+
+  // The server keeps a forecast for a while, so after midnight it may still begin with yesterday.
+  protected readonly weather = computed(() => {
+    const today = this.place.today();
+    return this.forecast()
+      .filter(({ day }) => day >= today)
+      .map(({ day, minC, maxC, rainMm }) => ({
+        day,
+        ...headWords(day, today),
+        min: temperatureWords(minC),
+        max: temperatureWords(maxC),
+        rain: Math.round(rainMm),
+      }));
+  });
 
   private readonly thisMonday = computed(() => weekAround(this.place.today()).from);
 
@@ -176,6 +215,16 @@ export class CalendarPage {
     const { from } = weekAround(this.day());
     return garden === null || from !== this.thisMonday() ? [] : lateWorks(garden, ticks, from);
   }
+}
+
+// A day of the forecast as it is seen, and as a screen reader says it.
+function headWords(day: Day, today: Day): { seen: string; heard: string } {
+  const whole = `${weekdayOf(day)}, ${dayWords(day)}`;
+  if (day === today) {
+    return { seen: 'Днес', heard: `Днес, ${whole}` };
+  }
+  const weekday = SHORT_WEEKDAY.format(new Date(`${day}T00:00:00Z`));
+  return { seen: `${weekday}${NBSP}${Number(day.slice(8))}`, heard: whole };
 }
 
 const lateWords = (count: number): string =>
