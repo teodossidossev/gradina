@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -19,11 +20,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { ChatQuestion, Conversation } from '../shared/chat.ts';
 import type { Garden, JournalEntry } from '../shared/garden.ts';
 import type { ChatOptions } from './chat.ts';
-import type { ClaudeStart } from './fake-claude.ts';
+import type { ClaudeInput, ClaudeStart } from './fake-claude.ts';
 import type { Called, LeftBehind, Start } from './fake-codex.ts';
 import { siteServer } from './http.ts';
 import { openStore, type QuestionChange, type Store } from './store.ts';
@@ -181,9 +183,17 @@ const childLeft = (): number | undefined =>
 
 const resumedIn = ({ args }: Start): string | undefined =>
   args[1] === 'resume' ? args.at(-2) : undefined;
-const askedIn = ({ args }: Start): string =>
-  (args.at(-1) ?? '').split('\n\n').slice(1).join('\n\n');
-const guideIn = ({ args }: Start): string => (args.at(-1) ?? '').split('\n\n')[0] ?? '';
+// The guide with the question, which come with the input when there is one.
+const wordsIn = ({ args, input }: Start): string =>
+  input === '' ? (args.at(-1) ?? '') : (contentIn(input).at(-1)?.text ?? '');
+const askedIn = (start: Start): string => wordsIn(start).split('\n\n').slice(1).join('\n\n');
+const guideIn = (start: Start): string => wordsIn(start).split('\n\n')[0] ?? '';
+
+// What Claude is told in its input, which has to be one whole line.
+function contentIn(input: string): ClaudeInput['message']['content'] {
+  assert.equal(input.indexOf('\n'), input.length - 1);
+  return (JSON.parse(input) as ClaudeInput).message.content;
+}
 
 // A process that nobody has asked about its end yet still has its number.
 const isGone = (pid: number): true | undefined => {
@@ -1065,7 +1075,24 @@ const reopenWithClaude = (options: Partial<ChatOptions> = {}): Promise<void> =>
   });
 const claudeStarts = (): ClaudeStart[] => starts() as ClaudeStart[];
 const sessionIn = ({ args }: Start): string | undefined =>
-  args.at(-3) === '--resume' ? args.at(-2) : undefined;
+  args.includes('--resume') ? args[args.indexOf('--resume') + 1] : undefined;
+const claudeSettings = (number: number): string[] => [
+  '-p',
+  '--mcp-config',
+  `{"mcpServers":{"gradina":{"type":"http","url":"http://127.0.0.1:${port()}/mcp?chat=${number}"}}}`,
+  '--strict-mcp-config',
+  '--restricted',
+  '--setting-sources',
+  '',
+  '--disable-slash-commands',
+  '--tools',
+  'WebSearch',
+  '--allowedTools',
+  'mcp__gradina,WebSearch',
+  '--output-format',
+  'stream-json',
+  '--verbose',
+];
 const conversationsKept = (): unknown[] =>
   inFile("SELECT json ->> '$.conversation' AS id FROM questions").map(({ id }) => id);
 
@@ -1110,27 +1137,10 @@ test('Claude is started with the settings of the site alone, and only its last w
   await reopenWithClaude();
   await askToTheEnd('--help $(id) "Кога"\n\nсадя?');
   await askToTheEnd('А после?');
-  const settingsOf = (number: number): string[] => [
-    '-p',
-    '--mcp-config',
-    `{"mcpServers":{"gradina":{"type":"http","url":"http://127.0.0.1:${port()}/mcp?chat=${number}"}}}`,
-    '--strict-mcp-config',
-    '--restricted',
-    '--setting-sources',
-    '',
-    '--disable-slash-commands',
-    '--tools',
-    'WebSearch',
-    '--allowedTools',
-    'mcp__gradina,WebSearch',
-    '--output-format',
-    'stream-json',
-    '--verbose',
-  ];
   const [first, second] = claudeStarts() as [ClaudeStart, ClaudeStart];
-  assert.deepEqual(first.args.slice(0, -1), settingsOf(1));
+  assert.deepEqual(first.args.slice(0, -1), claudeSettings(1));
   assert.deepEqual(second.args.slice(0, -1), [
-    ...settingsOf(2),
+    ...claudeSettings(2),
     '--resume',
     conversationsKept()[0],
   ]);
@@ -1145,15 +1155,139 @@ test('Claude is started with the settings of the site alone, and only its last w
   assert.deepEqual([first, second].map(guideIn), [guide, guide]);
 });
 
-test('Claude gets the words of an entry that Codex gets, and no photos', async () => {
-  changeEntry({ photos: PHOTOS });
+// Puts this into the files of the photos, the first of them for the first photo of the entry.
+function keepPhotos(...files: Buffer[]): void {
+  mkdirSync(join(folder, 'photos'), { recursive: true });
+  files.forEach((bytes, index) =>
+    writeFileSync(join(folder, 'photos', PHOTOS[index] ?? assert.fail('no such photo')), bytes),
+  );
+  changeEntry({ photos: PHOTOS.slice(0, files.length) });
+}
+
+// How Claude is given a photo with these bytes in base64.
+const imageOf = (data: string): object => ({
+  type: 'image',
+  source: { type: 'base64', media_type: 'image/jpeg', data },
+});
+
+// No text has these bytes.
+const TWO_PHOTOS = [Buffer.from([0xff, 0xd8, 0x00, 0x0a]), Buffer.from([0xff, 0xd8, 0xfe])];
+const TWO_IMAGES = [imageOf('/9gACg=='), imageOf('/9j+')];
+
+test('Claude gets the photos of an entry in their order, and after them the words that Codex gets', async () => {
+  keepPhotos(...TWO_PHOTOS);
   await askToTheEnd('Какво е това?', BLIGHT);
   await reopenWithClaude();
-  assert.equal((await askToTheEnd('Какво е това?', BLIGHT)).entry, BLIGHT);
+  const { entry, state } = await askToTheEnd('Какво е това?', BLIGHT);
+  assert.deepEqual([entry, state], [BLIGHT, 'answered']);
   const [codex, claude] = starts() as [Start, ClaudeStart];
-  assert.equal(guideIn(claude), guideIn(codex));
+  assert.deepEqual(claude.args, [...claudeSettings(2), '--input-format', 'stream-json']);
+  assert.deepEqual(JSON.parse(claude.input), {
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [...TWO_IMAGES, { type: 'text', text: codex.args.at(-1) }],
+    },
+  });
   assert.equal(askedIn(claude), 'Какво е това?');
-  assert.deepEqual(claude.args.slice(-2, -1), ['--verbose']);
+});
+
+test('the next question to Claude with photos goes on in the same conversation, and one without them too', async () => {
+  await reopenWithClaude();
+  keepPhotos(...TWO_PHOTOS);
+  await askToTheEnd('Какво е това?', BLIGHT);
+  keepPhotos(Buffer.from('друга'));
+  assert.equal((await askToTheEnd('А това?', BLIGHT)).newConversation, false);
+  assert.equal((await askToTheEnd('А после?')).newConversation, false);
+  const [id] = conversationsKept() as [string];
+  const [, second, third] = claudeStarts() as [ClaudeStart, ClaudeStart, ClaudeStart];
+  assert.deepEqual(second.args, [
+    ...claudeSettings(2),
+    '--resume',
+    id,
+    '--input-format',
+    'stream-json',
+  ]);
+  assert.deepEqual(contentIn(second.input).slice(0, -1), [imageOf('0LTRgNGD0LPQsA==')]);
+  assert.equal(askedIn(second), 'А това?');
+  assert.deepEqual(third.args.slice(0, -1), [...claudeSettings(3), '--resume', id]);
+  assert.equal(third.input, '');
+});
+
+for (const [words, photos] of [
+  ['without the field of the photos', undefined],
+  ['with an empty list of photos', []],
+] as const) {
+  test(`an entry ${words} comes to Claude with its words alone and without an input`, async () => {
+    await reopenWithClaude();
+    if (photos !== undefined) {
+      changeEntry({ photos: [...photos] });
+    }
+    await askToTheEnd('Какво е това?', BLIGHT);
+    const { args, input } = lastStart();
+    assert.deepEqual(args.slice(0, -1), claudeSettings(1));
+    assert.match(args.at(-1) ?? '', /Видях мана по доматите/);
+    assert.equal(input, '');
+  });
+}
+
+test('a lost conversation of Claude about an entry begins anew with the same photos and words', async () => {
+  await reopenWithClaude();
+  keepPhotos(...TWO_PHOTOS);
+  await askToTheEnd('Кога садя?');
+  assert.equal((await askToTheEnd('[lost]', BLIGHT)).newConversation, true);
+  const [, resumed, again] = claudeStarts() as [ClaudeStart, ClaudeStart, ClaudeStart];
+  assert.notEqual(sessionIn(resumed), undefined);
+  assert.deepEqual(again.args, [...claudeSettings(2), '--input-format', 'stream-json']);
+  assert.deepEqual(contentIn(again.input).slice(0, -1), TWO_IMAGES);
+  assert.equal(again.input, resumed.input);
+});
+
+test('a question to Claude with a photo whose file is missing fails without a start, and the next one can be asked', async () => {
+  await reopenWithClaude();
+  keepPhotos(...TWO_PHOTOS);
+  rmSync(join(folder, 'photos', PHOTOS[1] ?? ''));
+  const { state, reason, newConversation } = await askToTheEnd('Какво е това?', BLIGHT);
+  assert.deepEqual([state, reason, newConversation], ['failed', 'other', false]);
+  assert.deepEqual(starts(), []);
+  assert.equal((await askToTheEnd('А после?')).state, 'answered');
+});
+
+test('a program that ends before it has read the photos is a failed question with its own reason', async () => {
+  const command = ['/bin/sh', '-c', 'echo "Not logged in" >&2; exit 1'];
+  await reopenWithClaude({ command });
+  // More than a pipe holds.
+  keepPhotos(Buffer.alloc(5 * 1024 * 1024));
+  const { state, reason } = await askToTheEnd('Какво е това?', BLIGHT);
+  assert.deepEqual([state, reason], ['failed', 'login']);
+  await reopenWithClaude();
+  assert.equal((await askToTheEnd('А после?')).state, 'answered');
+});
+
+test('a question with photos to a Claude that is missing fails as one without them', async () => {
+  await reopenWithClaude({ command: [join(parent, 'no-such-program')] });
+  keepPhotos(...TWO_PHOTOS);
+  const { state, reason, newConversation } = await askToTheEnd('Какво е това?', BLIGHT);
+  assert.deepEqual([state, reason, newConversation], ['failed', 'missing', false]);
+});
+
+test('a photo that is larger than a pipe holds comes to Claude whole', async () => {
+  await reopenWithClaude();
+  // Three bytes are four characters of base64, here `////`.
+  keepPhotos(Buffer.alloc(3 * 1024 * 1024, 0xff));
+  assert.equal((await askToTheEnd('Какво е това?', BLIGHT)).state, 'answered');
+  const [image] = contentIn(lastStart().input);
+  // Not with `deepEqual`, which would print both when they differ.
+  assert.ok(isDeepStrictEqual(image, imageOf('/'.repeat(4 * 1024 * 1024))));
+});
+
+test('Claude and Codex learn not to speak of the server when nothing has to be done about it', async () => {
+  await askToTheEnd('Кога садя?');
+  await reopenWithClaude();
+  await askToTheEnd('А после?');
+  for (const start of starts()) {
+    assert.match(guideIn(start), /not speak of the server .*remarks when nothing has to be done/);
+  }
 });
 
 test('Claude runs in the folder of the chat, beside Node, without input and keys, and with the folder of its login', async (t) => {

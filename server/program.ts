@@ -1,5 +1,6 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { delimiter, dirname } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import type { FailureReason } from '../shared/chat.ts';
 import type { JournalEntry } from '../shared/garden.ts';
 
@@ -56,6 +57,9 @@ export interface Turn {
 // What is different between the programs that can answer.
 export interface Program {
   argumentsOf(call: ProgramCall): string[];
+  // What its standard input gets for this call, or null for a call without an input. Left out when no
+  // call has one.
+  inputOf?(call: ProgramCall): string | null;
   environment: {
     // The names of the variables that it must not get from the site.
     remove: readonly string[];
@@ -78,6 +82,7 @@ You answer the owner of a vegetable garden on the site of the garden, which the 
 - Answer in Bulgarian, short and plain, and say „ти“ to the owner. Name beds and plants by their names and not by their ids.
 - Read the garden again before every answer, because it may have changed since the last one.
 - Follow the instructions of the server gradina. A change that is large by them you only tell, and you make it after the owner has written „да“ in a later question.
+- Do not speak of the server gradina or of its remarks when nothing has to be done about them.
 - Under your answer the page shows each change that you have made with a button that takes it back, so do not tell its number. In this chat that overrides the instruction of the server gradina to tell the number of a change.
 - When other numbers follow from a change, such as the harvest of more plants, change them too and say which.
 - What the owner tells you to have seen, done or picked becomes an entry of the journal at once, of today when no day is told. Write it with what was told, and do not ask about a bed or a crop that was not told.
@@ -117,6 +122,8 @@ export function askProgram(program: Program, call: ProgramCall): Promise<Program
   const { conversation, command, folder, deadline, signal } = call;
   const { onNewStart, onConversation, onAnswer } = call;
   return new Promise((resolve) => {
+    // Before the look at the time, because it may take a while.
+    const input = program.inputOf?.(call) ?? null;
     if (signal.aborted || performance.now() >= deadline) {
       resolve({ reason: 'other', details: 'there was no time left to start it', isLost: false });
       return;
@@ -125,10 +132,11 @@ export function askProgram(program: Program, call: ProgramCall): Promise<Program
     const child = spawn(file, [...first, ...program.argumentsOf(call)], {
       cwd: folder,
       env: environmentOf(program),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       // The leader of a process group of its own, so that the group can be ended together.
       detached: true,
-    });
+      // The types know the pipes only of a list that is always the same.
+    }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
     let isMissing = false;
     let isStarted = false;
     let isTurnOver = false;
@@ -156,6 +164,7 @@ export function askProgram(program: Program, call: ProgramCall): Promise<Program
       signal.removeEventListener('abort', giveUp);
       process.off('exit', endAll);
       endAll();
+      child.stdin?.destroy();
       child.stdout?.destroy();
       child.stderr?.destroy();
       if (isAnswered) {
@@ -223,6 +232,9 @@ export function askProgram(program: Program, call: ProgramCall): Promise<Program
     signal.addEventListener('abort', giveUp);
     // For an error that ends the site without closing it.
     process.on('exit', endAll);
+    // A program that ends before it has read everything breaks the pipe. Its end tells why, and an error
+    // that nobody hears would end the site.
+    child.stdin?.on('error', () => undefined).end(input);
     readLines(child.stdout, (line) => {
       const event = isEnded ? undefined : jsonOf(line);
       if (event !== undefined) {
