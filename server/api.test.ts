@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, test, type TestContext } from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import type { Garden, Planting } from '../shared/garden.ts';
+import type { Garden, JournalEntry, Planting } from '../shared/garden.ts';
 import type { Tick } from '../shared/works.ts';
 import { nightlyCopies, type Copies } from './copies.ts';
 import { siteServer } from './http.ts';
@@ -144,6 +144,36 @@ const changeElsewhere = (id: string, fields: Partial<Omit<Planting, 'id'>>) =>
     via: 'mcp',
     summary: 'Друго засаждане.',
   });
+
+// An entry with all that the page sends for a new one.
+const PICKED = {
+  day: '2027-06-28',
+  text: 'Набрах първите домати.',
+  bed: 'greenhouse-west',
+  crop: 'tomato',
+  variety: 'tomato-dawn',
+  kg: 2.5,
+};
+
+const addEntry = (body: unknown, headers: OutgoingHttpHeaders = {}) =>
+  ask('POST', '/api/journal', { ...JSON_BODY, ...headers }, JSON.stringify(body));
+
+const correct = (entry: string, body: unknown, headers: OutgoingHttpHeaders = {}) =>
+  ask('PATCH', `/api/journal/${entry}`, { ...JSON_BODY, ...headers }, JSON.stringify(body));
+
+const removeEntry = (entry: string, headers: OutgoingHttpHeaders = {}) =>
+  ask('DELETE', `/api/journal/${entry}`, { ...JSON_BODY, ...headers });
+
+const entryOf = (id: string) => store.read().garden?.journal.find((one) => one.id === id);
+
+const correctElsewhere = (id: string, fields: Partial<Omit<JournalEntry, 'id'>>) =>
+  other.change([{ do: 'change', list: 'journal', id, fields }], {
+    who: WHO,
+    via: 'mcp',
+    summary: 'Друг запис.',
+  });
+
+const summaryOf = ({ body }: Answer) => (body as { summary?: string }).summary;
 
 type ChangeFrom = Parameters<Store['changeFrom']>;
 
@@ -1007,6 +1037,227 @@ test('only an owner on the own page may change the roots or take a planting away
     const answer = await statusAndError(roots('early-tomatoes', { count: 9 }, headers));
     assert.deepEqual(answer, refusal, name);
     assert.deepEqual(await statusAndError(removal('early-tomatoes', headers)), refusal, name);
+  }
+  assert.equal(store.read().version, 1);
+});
+
+test('an owner adds an entry to the journal, and an undo takes it away', async () => {
+  importSample();
+  const page = { ...OWNER, origin: `https://${TAILNET}` };
+  const { status, headers, body } = await addEntry(PICKED, page);
+  assert.equal(status, 200);
+  assert.equal(headers['cache-control'], 'no-store');
+  const { at, id } = body as { at: string; id: string };
+  assert.match(id, /^entry-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  assert.deepEqual(body, {
+    number: 2,
+    at,
+    who: { login: 'owner@example.com', name: 'Име' },
+    via: 'site',
+    summary: 'Дневник: нов запис за 2027-06-28.',
+    undoes: null,
+    undone: null,
+    id,
+  });
+  assert.deepEqual(entryOf(id), { ...PICKED, id, treatment: '' });
+  assert.equal((await undo(2, page)).status, 200);
+  assert.deepEqual(store.read().garden, SAMPLE);
+});
+
+test('two entries with the same words are two entries', async () => {
+  importSample();
+  const nothingMore = { ...PICKED, bed: null, crop: null, variety: null, kg: null };
+  assert.equal((await addEntry(nothingMore)).status, 200);
+  assert.equal((await addEntry(nothingMore)).status, 200);
+  assert.equal(store.read().garden?.journal.length, SAMPLE.journal.length + 2);
+});
+
+test('a correction changes only its own fields, and the same once more makes no change', async () => {
+  importSample();
+  const [before] = SAMPLE.journal;
+  const { status, body } = await correct('tomato-blight', { text: 'Видях мана.' });
+  assert.equal(status, 200);
+  const { at } = body as { at: string };
+  assert.deepEqual(body, {
+    number: 2,
+    at,
+    who: WHO,
+    via: 'site',
+    summary: 'Дневник: поправен запис за 2027-06-15.',
+    undoes: null,
+    undone: null,
+  });
+  assert.deepEqual(entryOf('tomato-blight'), { ...before, text: 'Видях мана.' });
+
+  for (const same of [{ text: 'Видях мана.' }, {}]) {
+    const again = await correct('tomato-blight', same);
+    assert.deepEqual([again.status, again.body], [204, '']);
+  }
+  assert.equal(store.read().version, 2);
+  assert.equal((await undo(2)).status, 200);
+  assert.deepEqual(store.read().garden, SAMPLE);
+});
+
+test('a correction changes every field of an entry, and its summary has the new day', async () => {
+  importSample();
+  const fields = { ...PICKED, treatment: '' };
+  const answer = await correct('tomato-blight', fields);
+  assert.equal(answer.status, 200);
+  assert.equal(summaryOf(answer), 'Дневник: поправен запис за 2027-06-28.');
+  assert.deepEqual(entryOf('tomato-blight'), { id: 'tomato-blight', ...fields });
+});
+
+test('a correction leaves what another process writes in the last moment', async (t) => {
+  importSample();
+  atTheLastMoment(t, () =>
+    correctElsewhere('pepper-picking', { day: '2027-07-16', treatment: 'Полий ги.' }),
+  );
+  const answer = await correct('pepper-picking', { kg: 1.5 });
+  assert.equal(summaryOf(answer), 'Дневник: поправен запис за 2027-07-16.');
+  assert.deepEqual(entryOf('pepper-picking'), {
+    ...SAMPLE.journal[1],
+    day: '2027-07-16',
+    kg: 1.5,
+    treatment: 'Полий ги.',
+  });
+});
+
+test('an entry is removed, and an undo brings it back in its place', async () => {
+  importSample();
+  const { status, body } = await removeEntry('tomato-blight');
+  assert.equal(status, 200);
+  assert.deepEqual(body, store.changes(1)[0]);
+  assert.equal((body as { summary: string }).summary, 'Дневник: махнат запис за 2027-06-15.');
+  assert.equal(entryOf('tomato-blight'), undefined);
+  assert.equal((await undo(2)).status, 200);
+  assert.deepEqual(store.read().garden, SAMPLE);
+});
+
+test('an entry that is not there is not found, and neither is one without a garden', async (t) => {
+  const answers = async (entry: string) => [
+    await statusAndError(correct(entry, { text: 'Друго' })),
+    await statusAndError(removeEntry(entry)),
+  ];
+  const both = (error: string) => [
+    [404, error],
+    [404, error],
+  ];
+  assert.deepEqual(await statusAndError(addEntry(PICKED)), [404, 'no_garden']);
+  assert.deepEqual(await answers('tomato-blight'), both('no_garden'));
+  importSample();
+  // The last two cannot be decoded.
+  for (const entry of ['none', 'tomato', '%', 'tomato-blight%ff']) {
+    assert.deepEqual(await answers(entry), both('not_found'), entry);
+  }
+  for (const [method, path] of [
+    ['GET', '/api/journal'],
+    ['PATCH', '/api/journal'],
+    ['POST', '/api/journal/tomato-blight'],
+    ['PUT', '/api/journal/tomato-blight'],
+  ] as const) {
+    const answer = ask(method, path, JSON_BODY);
+    assert.deepEqual(await statusAndError(answer), [404, 'not_found'], `${method} ${path}`);
+  }
+  assert.equal(store.read().version, 1);
+
+  const takeAway = () => {
+    const by = { who: WHO, via: 'mcp', summary: 'Без записа.' } as const;
+    other.change([{ do: 'remove', list: 'journal', id: 'tomato-blight' }], by);
+  };
+  atTheLastMoment(t, takeAway);
+  assert.deepEqual(await statusAndError(correct('tomato-blight', { text: 'Друго' })), [
+    404,
+    'not_found',
+  ]);
+  other.undo(2, { who: WHO, via: 'mcp' });
+  atTheLastMoment(t, takeAway);
+  assert.deepEqual(await statusAndError(removeEntry('tomato-blight')), [404, 'not_found']);
+  assert.equal(other.read().version, 4);
+});
+
+// What neither a new entry nor a correction may have.
+const WRONG_FIELDS: [string, Record<string, unknown>][] = [
+  ['empty words', { text: '' }],
+  ['too many words', { text: 'щ'.repeat(2001) }],
+  ['a day that does not exist', { day: '2027-02-29' }],
+  ['no day', { day: '' }],
+  ['no weight', { kg: 0 }],
+  ['a negative weight', { kg: -0.01 }],
+  ['a weight a little above the most', { kg: 10_000.0000001 }],
+  ['a weight as text', { kg: '2,5' }],
+  ['an unknown bed', { bed: 'none' }],
+  ['an unknown crop', { crop: 'none', variety: null }],
+  ['an unknown variety', { variety: 'none' }],
+  ['a variety without its crop', { crop: null, variety: 'tomato-dawn' }],
+  ['a variety of another crop', { crop: 'pepper', variety: 'tomato-dawn' }],
+  ['an unknown field', { photo: 'x' }],
+  ['an id', { id: 'mine' }],
+];
+
+for (const [what, fields] of WRONG_FIELDS) {
+  test(`an entry with ${what} is refused, new or corrected`, async () => {
+    importSample();
+    const refusal = [400, 'bad_request'];
+    assert.deepEqual(await statusAndError(addEntry({ ...PICKED, ...fields })), refusal);
+    assert.deepEqual(await statusAndError(correct('tomato-blight', fields)), refusal);
+    assert.deepEqual(store.read(), { garden: SAMPLE, version: 1, ticks: [] });
+  });
+}
+
+test('an entry at the limits is kept', async () => {
+  importSample();
+  for (const fields of [{ text: 'щ'.repeat(2000) }, { kg: 10_000 }, { kg: 0.0000001 }]) {
+    const answer = await addEntry({ ...PICKED, ...fields });
+    assert.equal(answer.status, 200);
+    const { id } = answer.body as { id: string };
+    assert.deepEqual(entryOf(id), { ...PICKED, ...fields, id, treatment: '' });
+    assert.equal((await correct('pepper-picking', fields)).status, 200);
+  }
+});
+
+test('a new entry needs each of its fields, and takes no treatment', async () => {
+  importSample();
+  for (const field of Object.keys(PICKED)) {
+    const without = Object.fromEntries(Object.entries(PICKED).filter(([name]) => name !== field));
+    assert.deepEqual(await statusAndError(addEntry(without)), [400, 'bad_request'], field);
+  }
+  const treated = addEntry({ ...PICKED, treatment: '' });
+  assert.deepEqual(await statusAndError(treated), [400, 'bad_request']);
+  assert.equal(store.read().version, 1);
+});
+
+test('a new entry and a correction whose body is broken or too large are refused', async () => {
+  importSample();
+  const both = [
+    ['POST', '/api/journal'],
+    ['PATCH', '/api/journal/tomato-blight'],
+  ] as const;
+  for (const [method, path] of both) {
+    for (const body of ['', '{"text":', 'null', '[]', '"щ"', '{"kg":1e999}']) {
+      const answer = ask(method, path, JSON_BODY, body);
+      assert.deepEqual(await statusAndError(answer), [400, 'bad_request'], `${method} ${body}`);
+    }
+    const large = ask(method, path, JSON_BODY, JSON.stringify({ text: 'x'.repeat(2_000_000) }));
+    assert.deepEqual(await statusAndError(large), [413, 'too_large'], method);
+  }
+  assert.equal(store.read().version, 1);
+});
+
+test('only an owner on the own page may write in the journal', async () => {
+  importSample();
+  const page = { origin: `https://${TAILNET}` };
+  const refused: [string, OutgoingHttpHeaders][] = [
+    ['another login', { ...GUEST, ...page }],
+    ['a foreign origin', { ...OWNER, origin: 'https://evil.example' }],
+    ['a foreign origin on this computer', { origin: 'http://localhost:4000' }],
+    ['a form', { ...OWNER, ...page, 'content-type': 'text/plain' }],
+  ];
+  for (const [name, headers] of refused) {
+    const refusal = [403, 'forbidden'];
+    assert.deepEqual(await statusAndError(addEntry(PICKED, headers)), refusal, name);
+    const correction = correct('tomato-blight', { text: 'Друго' }, headers);
+    assert.deepEqual(await statusAndError(correction), refusal, name);
+    assert.deepEqual(await statusAndError(removeEntry('tomato-blight', headers)), refusal, name);
   }
   assert.equal(store.read().version, 1);
 });

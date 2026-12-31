@@ -199,6 +199,22 @@ describe('GardenData', () => {
     expect(versions).toEqual([1, 0]);
   });
 
+  it('tells of every failed reading, also of one right after another, but not of an answer', () => {
+    const data = TestBed.inject(GardenData);
+    const states: string[] = [];
+    data.failedReadings.subscribe(() => states.push(data.state()));
+    fail(404, 'no_garden');
+    data.read();
+    answer(garden);
+    expect(states).toEqual([]);
+    data.read();
+    fail(500, 'internal');
+    expect(states).toEqual(['failed']);
+    data.read();
+    fail(500, 'internal');
+    expect(states).toEqual(['failed', 'failed']);
+  });
+
   describe('the ticks', () => {
     const [shoots, feeding] = ['side-shoots:2027-06-28', 'feeding:2027-06-28'];
     const tickOf = (work: string, day = '2027-06-28', who = 'Гост'): Tick => ({ work, day, who });
@@ -442,9 +458,12 @@ describe('GardenData', () => {
     // The words for a failed reading would push the rows away from under the finger.
     it('leave a failed reading after them to the row, and only that one', () => {
       const data = openWith();
+      let failed = 0;
+      data.failedReadings.subscribe(() => failed++);
       data.setTick(shoots, true);
       askedFor('PUT').error(new ProgressEvent('error'));
       http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      expect(failed).toBe(1);
       expect(data.state()).toBe('ready');
       expect([...data.refused()]).toEqual([shoots]);
 

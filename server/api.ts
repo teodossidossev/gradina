@@ -1,9 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { checkQuestion, type Conversation } from '../shared/chat.ts';
 import { LEAST_WISH_KG, MOST_WISH_KG } from '../shared/crops.ts';
 import type { Day } from '../shared/day.ts';
-import { day, gardenSchema, type Garden, type Planting } from '../shared/garden.ts';
+import {
+  day,
+  gardenSchema,
+  type Garden,
+  type JournalEntry,
+  type Planting,
+} from '../shared/garden.ts';
 import { withRoots } from '../shared/roots.ts';
 import type { Tick } from '../shared/works.ts';
 import { gardenChat, type ChatOptions, type ChatRefusal, type GardenChat } from './chat.ts';
@@ -57,6 +64,9 @@ const wishBody = z.strictObject({
   kg: z.number().min(LEAST_WISH_KG).max(MOST_WISH_KG).nullable(),
 });
 const rootsBody = z.strictObject({ count: gardenSchema.shape.plantings.element.shape.count });
+const entryFields = gardenSchema.shape.journal.unwrap().element.omit({ id: true });
+const newEntryBody = entryFields.omit({ treatment: true });
+const correctionBody = entryFields.partial();
 const chatBody = z.strictObject({ question: z.string() });
 
 const CHAT_REFUSALS: Record<ChatRefusal, number> = { closing: 503, no_garden: 404, busy: 409 };
@@ -78,6 +88,7 @@ export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): Gar
     const wish = /^\/api\/crops\/([^/]+)\/wish$/.exec(pathname);
     const roots = /^\/api\/plantings\/([^/]+)\/count$/.exec(pathname);
     const planting = /^\/api\/plantings\/([^/]+)$/.exec(pathname);
+    const entry = /^\/api\/journal\/([^/]+)$/.exec(pathname);
     if (method === 'POST' && undo !== null) {
       await answerUndo(request, response, visitor, String(undo[1]));
     } else if (method === 'PUT' && wish !== null) {
@@ -86,6 +97,12 @@ export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): Gar
       await answerRoots(request, response, visitor, String(roots[1]));
     } else if (method === 'DELETE' && planting !== null) {
       answerRemoval(request, response, visitor, String(planting[1]));
+    } else if (method === 'POST' && pathname === '/api/journal') {
+      await answerNewEntry(request, response, visitor);
+    } else if (method === 'PATCH' && entry !== null) {
+      await answerCorrection(request, response, visitor, String(entry[1]));
+    } else if (method === 'DELETE' && entry !== null) {
+      answerEntryRemoval(request, response, visitor, String(entry[1]));
     } else if (method === 'PUT' && tick !== null) {
       await answerTick(request, response, visitor, String(tick[1]));
     } else if (method === 'DELETE' && tick !== null) {
@@ -279,8 +296,85 @@ export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): Gar
     );
   }
 
-  // Answers with the change once it is written. What the rules of the garden refuse is thrown.
-  function write(response: ServerResponse, work: () => ChangeResult): void {
+  async function answerNewEntry(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+  ): Promise<void> {
+    const fields = await journalBody(request, response, visitor, newEntryBody);
+    if (fields === null) {
+      return;
+    }
+    const id = `entry-${randomUUID()}`;
+    writeEntry(
+      response,
+      () =>
+        store.change([{ do: 'add', list: 'journal', item: { id, ...fields, treatment: '' } }], {
+          ...onSite(visitor),
+          summary: `Дневник: нов запис за ${fields.day}.`,
+        }),
+      { id },
+    );
+  }
+
+  async function answerCorrection(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+    part: string,
+  ): Promise<void> {
+    const fields = await journalBody(request, response, visitor, correctionBody);
+    if (fields === null) {
+      return;
+    }
+    writeEntry(response, () =>
+      store.changeFrom(({ garden }) => {
+        const { id, day: before } = entryIn(garden, part);
+        return {
+          ops: [{ do: 'change', list: 'journal', id, fields }],
+          summary: `Дневник: поправен запис за ${fields.day ?? before}.`,
+        };
+      }, onSite(visitor)),
+    );
+  }
+
+  function answerEntryRemoval(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+    part: string,
+  ): void {
+    if (!mayChange(request.headers, visitor)) {
+      sendJson(response, 403, { error: 'forbidden' });
+      return;
+    }
+    write(response, () =>
+      store.changeFrom(({ garden }) => {
+        const { id, day } = entryIn(garden, part);
+        return {
+          ops: [{ do: 'remove', list: 'journal', id }],
+          summary: `Дневник: махнат запис за ${day}.`,
+        };
+      }, onSite(visitor)),
+    );
+  }
+
+  // An entry may name what the garden does not have, which only its rules tell.
+  function writeEntry(response: ServerResponse, work: () => ChangeResult, more?: object): void {
+    try {
+      write(response, work, more);
+    } catch (error) {
+      if (error instanceof StoreError && error.code === 'breaks_rules') {
+        sendJson(response, 400, { error: 'bad_request' });
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  // Answers with the change once it is written, and with `more` beside its fields. What the rules of the
+  // garden refuse is thrown.
+  function write(response: ServerResponse, work: () => ChangeResult, more: object = {}): void {
     let change: Change;
     try {
       ({ change } = work());
@@ -298,7 +392,7 @@ export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): Gar
       }
       return;
     }
-    sendJson(response, 200, change);
+    sendJson(response, 200, { ...change, ...more });
   }
 
   async function answerTick(
@@ -398,6 +492,30 @@ async function answerQuestion(
   sendJson(response, 200, kept);
 }
 
+// What an owner sends for an entry of the journal, or null when it is refused and answered already.
+async function journalBody<Fields>(
+  request: IncomingMessage,
+  response: ServerResponse,
+  visitor: Visitor,
+  schema: z.ZodType<Fields>,
+): Promise<Fields | null> {
+  if (!mayChange(request.headers, visitor)) {
+    sendJson(response, 403, { error: 'forbidden' });
+    return null;
+  }
+  const body = await readBody(request);
+  if (body === null) {
+    sendJson(response, 413, { error: 'too_large' });
+    return null;
+  }
+  const wanted = schema.safeParse(jsonOf(body));
+  if (!wanted.success) {
+    sendJson(response, 400, { error: 'bad_request' });
+    return null;
+  }
+  return wanted.data;
+}
+
 export function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -427,6 +545,15 @@ function plantingIn(garden: Garden, part: string): Planting {
     throw new StoreError('not_found', `There is no planting ${part}.`);
   }
   return planting;
+}
+
+function entryIn(garden: Garden, part: string): JournalEntry {
+  const wanted = decoded(part);
+  const entry = garden.journal.find(({ id }) => id === wanted);
+  if (entry === undefined) {
+    throw new StoreError('not_found', `There is no entry ${part}.`);
+  }
+  return entry;
 }
 
 // „Домат Ранна зора, Оранжерия запад“. The rules of the garden see to it that all of them are there.
