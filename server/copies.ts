@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import {
   closeSync,
+  constants,
+  copyFileSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -7,13 +10,16 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
+  type Dirent,
 } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { isDay, type Day } from '../shared/day.ts';
+import { photoName } from '../shared/garden.ts';
 
 export interface CopyTry {
   // The day of the night to which the copy belongs.
@@ -30,7 +36,7 @@ export interface Copies {
 }
 
 export interface CopyOptions {
-  // The folder with `garden.sqlite`.
+  // The folder with `garden.sqlite`, and with `photos` when there are any.
   data: string;
   // The folder of the copies.
   folder: string;
@@ -58,6 +64,8 @@ export function nightlyCopies({ data, folder, now }: CopyOptions): Copies {
     due = nextCopy(time);
     try {
       const day = writeCopy(data, folder, night);
+      // Also when the garden needed no copy. After it, so that every photo that the copy names is there.
+      copyPhotos(join(data, 'photos'), join(folder, 'photos'));
       newest = day === null ? null : { day, ok: true };
     } catch (error) {
       // The site is worth more than its copy, so it goes on.
@@ -182,6 +190,60 @@ function checkCopy(file: string): State {
     return state;
   } finally {
     copy.close();
+  }
+}
+
+// The name of a photo comes from its content, so what has the name already is not read again.
+function copyPhotos(from: string, to: string): void {
+  const copied = new Set(
+    entriesOf(to)
+      .filter((entry) => entry.isFile())
+      .map(({ name }) => name),
+  );
+  const missing = entriesOf(from)
+    .map(({ name }) => name)
+    .filter((name) => photoName.safeParse(name).success && !copied.has(name));
+  if (missing.length === 0) {
+    return;
+  }
+  mkdirSync(to, { recursive: true, mode: 0o700 });
+  const failures: string[] = [];
+  for (const name of missing) {
+    try {
+      copyPhoto(join(from, name), join(to, name));
+    } catch (error) {
+      // One that fails each night must not keep the others from their copy.
+      failures.push((error as Error).message);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`photos not copied: ${failures.length}, the first one: ${failures[0]}`);
+  }
+}
+
+function copyPhoto(photo: string, file: string): void {
+  // A name of its own for each try, because another server may be copying the same photo.
+  const unfinished = `${file}.unfinished-${randomUUID()}`;
+  try {
+    copyFileSync(photo, unfinished, constants.COPYFILE_EXCL);
+    // After a power cut the name could stand for nothing, and nobody would copy the photo again.
+    flush(unfinished);
+    renameSync(unfinished, file);
+  } catch (error) {
+    rmSync(unfinished, { force: true });
+    throw error;
+  }
+}
+
+// None while there is no such folder.
+function entriesOf(folder: string): Dirent[] {
+  try {
+    return readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return [];
+    }
+    throw error;
   }
 }
 

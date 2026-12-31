@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -458,6 +459,184 @@ test('a broken newest copy gets a new one although nothing has changed', (t) => 
   clock.tick(16 * HOUR);
   assert.deepEqual(copies.newest(), { day: '2027-04-16', ok: true });
   assert.deepEqual(gardenOf(nameOf('2027-04-16')), SAMPLE);
+});
+
+const FIRST_PHOTO = `${'a'.repeat(64)}.jpg`;
+const SECOND_PHOTO = `${'b'.repeat(64)}.jpg`;
+
+function addPhoto(name: string): void {
+  mkdirSync(join(data, 'photos'), { recursive: true });
+  writeFileSync(join(data, 'photos', name), `the photo ${name}`);
+}
+
+const photos = () => readdirSync(join(folder, 'photos')).sort();
+const photoOf = (name: string) => readFileSync(join(folder, 'photos', name), 'utf8');
+
+// Gives what puts the real one back, which the end of the test does too.
+function copyFilesWith(t: TestContext, copy: typeof fs.copyFileSync): () => void {
+  const { mock } = t.mock.method(fs, 'copyFileSync', copy);
+  const putBack = () => {
+    mock.restore();
+    syncBuiltinESMExports();
+  };
+  t.after(putBack);
+  // Without this the code under test would keep the function that it has imported.
+  syncBuiltinESMExports();
+  return putBack;
+}
+
+test('a new photo is copied on a night on which the garden has a new change', (t) => {
+  importSample();
+  const clock = clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  addPhoto(FIRST_PHOTO);
+  rename('Втора градина');
+  clock.tick(24 * HOUR);
+  assert.deepEqual(files(), [nameOf('2027-04-15'), nameOf('2027-04-16'), 'photos']);
+  assert.deepEqual(photos(), [FIRST_PHOTO]);
+  assert.equal(photoOf(FIRST_PHOTO), `the photo ${FIRST_PHOTO}`);
+  assert.equal(statSync(join(folder, 'photos')).mode & 0o777, 0o700);
+  assert.deepEqual(copies.newest(), { day: '2027-04-16', ok: true });
+});
+
+test('a new photo is copied on a night on which the garden has no new change', (t) => {
+  importSample();
+  const clock = clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  addPhoto(FIRST_PHOTO);
+  clock.tick(24 * HOUR);
+  assert.deepEqual(files(), [nameOf('2027-04-15'), 'photos']);
+  assert.deepEqual(photos(), [FIRST_PHOTO]);
+  assert.equal(photoOf(FIRST_PHOTO), `the photo ${FIRST_PHOTO}`);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+});
+
+test('a new photo is copied at a start after the copy of the last night was made', (t) => {
+  importSample();
+  clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  copies.stop();
+  addPhoto(FIRST_PHOTO);
+  copies = nightlyCopies({ data, folder, now: () => new Date() });
+  copies.start();
+  assert.deepEqual(photos(), [FIRST_PHOTO]);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+});
+
+test('a photo is copied although nobody has described the garden yet', (t) => {
+  addPhoto(FIRST_PHOTO);
+  clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  assert.deepEqual(files(), ['photos']);
+  assert.deepEqual(photos(), [FIRST_PHOTO]);
+  assert.equal(copies.newest(), null);
+});
+
+test('a photo that is copied already is not written again and stays when the site has it no more', (t) => {
+  importSample();
+  addPhoto(FIRST_PHOTO);
+  const clock = clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  const { ino, mtimeMs } = statSync(join(folder, 'photos', FIRST_PHOTO));
+  addPhoto(SECOND_PHOTO);
+  clock.tick(24 * HOUR);
+  assert.deepEqual(photos(), [FIRST_PHOTO, SECOND_PHOTO]);
+  const after = statSync(join(folder, 'photos', FIRST_PHOTO));
+  assert.deepEqual([after.ino, after.mtimeMs], [ino, mtimeMs]);
+
+  rmSync(join(data, 'photos'), { recursive: true });
+  clock.tick(24 * HOUR);
+  assert.deepEqual(photos(), [FIRST_PHOTO, SECOND_PHOTO]);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+});
+
+test('a folder for photos that has none yet makes none in the copies', (t) => {
+  importSample();
+  mkdirSync(join(data, 'photos'));
+  clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  assert.deepEqual(files(), [nameOf('2027-04-15')]);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+});
+
+test('a photo that is still on its way to the site is not copied', (t) => {
+  importSample();
+  addPhoto(FIRST_PHOTO);
+  addPhoto(`${SECOND_PHOTO}.unfinished-1`);
+  clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  assert.deepEqual(photos(), [FIRST_PHOTO]);
+});
+
+test('a photo that cannot be copied is told, keeps no other back and is tried again after an hour', (t) => {
+  const log = t.mock.method(console, 'error', () => undefined);
+  importSample();
+  addPhoto(FIRST_PHOTO);
+  addPhoto(SECOND_PHOTO);
+  mkdirSync(join(folder, 'photos', FIRST_PHOTO), { recursive: true });
+  const clock = clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: false });
+  assert.deepEqual(gardenOf(nameOf('2027-04-15')), SAMPLE);
+  assert.deepEqual(photos(), [FIRST_PHOTO, SECOND_PHOTO]);
+  assert.equal(photoOf(SECOND_PHOTO), `the photo ${SECOND_PHOTO}`);
+  assert.equal(log.mock.callCount(), 1);
+  assert.match(String(log.mock.calls[0]?.arguments[0]), new RegExp(FIRST_PHOTO));
+
+  rmSync(join(folder, 'photos', FIRST_PHOTO), { recursive: true });
+  clock.tick(59 * MINUTE);
+  assert.deepEqual(photos(), [SECOND_PHOTO]);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: false });
+  clock.tick(MINUTE);
+  assert.deepEqual(photos(), [FIRST_PHOTO, SECOND_PHOTO]);
+  assert.equal(photoOf(FIRST_PHOTO), `the photo ${FIRST_PHOTO}`);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+});
+
+test('a photo has its name in the copies only when it is whole', (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  importSample();
+  addPhoto(FIRST_PHOTO);
+  const clock = clockAt(t, '2027-04-15T12:00');
+  // The disk is full after the first half.
+  let namesAtHalf: string[] = [];
+  const freeTheDisk = copyFilesWith(t, (_photo, file) => {
+    writeFileSync(file, 'the ph');
+    namesAtHalf = photos();
+    throw new Error('no space left');
+  });
+  copies.start();
+  assert.equal(namesAtHalf.length, 1);
+  assert.notEqual(namesAtHalf[0], FIRST_PHOTO);
+  assert.deepEqual(photos(), []);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: false });
+
+  freeTheDisk();
+  clock.tick(HOUR);
+  assert.equal(photoOf(FIRST_PHOTO), `the photo ${FIRST_PHOTO}`);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+});
+
+test('two servers that copy the same photo at the same time do not disturb each other', (t) => {
+  importSample();
+  addPhoto(FIRST_PHOTO);
+  clockAt(t, '2027-04-15T12:00');
+  const other = nightlyCopies({ data, folder, now: () => new Date() });
+  const copyFile = fs.copyFileSync;
+  let otherStarted = false;
+  copyFilesWith(t, (photo, file, mode) => {
+    copyFile(photo, file, mode);
+    if (!otherStarted) {
+      otherStarted = true;
+      other.start();
+      other.stop();
+    }
+  });
+  copies.start();
+  assert.deepEqual(other.newest(), { day: '2027-04-15', ok: true });
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+  assert.deepEqual(photos(), [FIRST_PHOTO]);
+  assert.equal(photoOf(FIRST_PHOTO), `the photo ${FIRST_PHOTO}`);
 });
 
 test('the next copy comes at 3 o’clock of the own time', () => {

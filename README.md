@@ -102,8 +102,11 @@ make no copy, but every copy has the conversation up to its night. The last 30 c
 older ones the first of each month. A folder of your own for them has to be on a disk that
 knows hard links, so not on one with FAT or exFAT.
 
+The photos of the journal are copied too, each one once, also on a night without a copy of the garden.
+All copies share them in the folder `photos` beside them, and nothing is removed there.
+
 To put a copy back, write your folder of the data and the copy into the first two lines, and run the
-whole block at once, with its brackets:
+whole block at once, with its brackets. It also brings back the photos that are missing in your data:
 
 ```bash
 (
@@ -122,12 +125,29 @@ whole block at once, with its brackets:
     console.log(`Check of the copy: ${result}. Its last change: ${at}`);
     process.exit(result === "ok" ? 0 : 1);
   ' "$copy"
+  # A folder of photos that cannot be read would look like one without photos.
+  photos="$(dirname "$copy")/photos"
+  if [ -e "$photos" ]; then ls "$photos/." > /dev/null; fi
   mkdir "$before"
   cp "$copy" "$before/new.sqlite"
 
   systemctl --user stop gradina
   for file in garden.sqlite garden.sqlite-wal garden.sqlite-shm; do
     if [ -e "$data/$file" ]; then cp "$data/$file" "$before/$file"; fi
+  done
+  # Only the photos that are missing. Without such a folder there is nothing to do.
+  for photo in "$photos"/*.jpg; do
+    place="$data/photos/$(basename "$photo")"
+    if [ -e "$photo" ] && [ ! -f "$place" ]; then
+      # `mv` would put the photo into a folder of that name, or write over a broken link.
+      if [ -e "$place" ] || [ -L "$place" ]; then
+        echo "Something that is no photo stands at $place" >&2
+        exit 1
+      fi
+      mkdir -p -m 700 "$data/photos"
+      cp "$photo" "$before/new.jpg"
+      mv "$before/new.jpg" "$place"
+    fi
   done
   rm -f "$data/garden.sqlite-wal" "$data/garden.sqlite-shm"
   mv -f "$before/new.sqlite" "$data/garden.sqlite"
@@ -139,7 +159,8 @@ whole block at once, with its brackets:
 It stops at the first step that fails. Until the service is stopped, nothing has changed. After that
 the service stays stopped, and the garden from before is in `garden.sqlite` or in the new `before-…`
 folder. The files `-wal` and `-shm` belong to the old `garden.sqlite` and would damage the copy. When
-`garden.sqlite` itself is gone, restart the service first: it makes an empty one.
+`garden.sqlite` itself is gone, restart the service first: it makes an empty one. When the block names
+something that stands in the place of a photo, move that away and run the block again.
 
 The conversation of the chat comes back with the copy, as it was that night. The assistant keeps its own
 memory of it, Codex in `~/.codex` and Claude Code in `~/.claude`, so it may still remember what was said
@@ -242,7 +263,8 @@ npm run garden -- export data/exported.json
 
 - `import` checks the file in the same way and refuses errors. When there is a garden already, it
   needs `--replace`. An import is a change like any other, so it can be undone.
-- `export` without a file name prints the garden. It never writes over an existing file.
+- `export` without a file name prints the garden. It never writes over an existing file. Of the photos
+  the file has only the names: they themselves are in the folder `photos` of the data.
 - Both use the folder of `GRADINA_DATA`, and the site may run meanwhile.
 
 ## Let an assistant work on it
