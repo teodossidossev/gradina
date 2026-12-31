@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -18,6 +19,7 @@ const claudeEvent = z.union([
 
 export const CLAUDE: Program = {
   argumentsOf,
+  inputOf,
   environment: {
     // With a key each question would be paid for apart from the plan of the login.
     remove: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
@@ -33,7 +35,7 @@ export const CLAUDE: Program = {
 };
 
 function argumentsOf(call: ProgramCall): string[] {
-  const { conversation } = call;
+  const { conversation, photos } = call;
   const servers = { gradina: { type: 'http', url: addressFor(call) } };
   return [
     '-p',
@@ -49,8 +51,22 @@ function argumentsOf(call: ProgramCall): string[] {
     // Without it the program refuses this format.
     '--verbose',
     ...(conversation === null ? [] : ['--resume', conversation]),
-    promptFor(call),
+    // No argument can carry a photo, so then the whole question comes with the input.
+    ...(photos.length === 0 ? [promptFor(call)] : ['--input-format', 'stream-json']),
   ];
+}
+
+// All of it in one line, because Claude takes each line of this format for a message of its own.
+function inputOf(call: ProgramCall): string | null {
+  if (call.photos.length === 0) {
+    return null;
+  }
+  const images = call.photos.map((file) => ({
+    type: 'image',
+    source: { type: 'base64', media_type: 'image/jpeg', data: readFileSync(file, 'base64') },
+  }));
+  const content = [...images, { type: 'text', text: promptFor(call) }];
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
 }
 
 function eventsOf(turn: Turn): (event: unknown) => void {

@@ -1,14 +1,20 @@
 // Stands in the place of Claude Code in the tests: `node fake-claude.ts <journal> <arguments of claude>`.
 // It writes each of its starts and each tool that it has called into the journal and prints the events
-// of Claude. How it ends is told by a word in brackets in the question, such as `[login]`, and what it
-// says then may stand after the brackets. Without one it answers. Only `[change]` calls a tool of the
-// garden, at the address that the site has given.
+// of Claude. The question is its last argument, or stands in its input when it gets `--input-format`.
+// How it ends is told by a word in brackets in the question, such as `[login]`, and what it says then
+// may stand after the brackets. Without one it answers. Only `[change]` calls a tool of the garden, at
+// the address that the site has given.
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import type { Called, Start } from './fake-codex.ts';
 
 export interface ClaudeStart extends Start {
   configDir: string | undefined;
+}
+
+// The line that it reads when it is started with `--input-format`.
+export interface ClaudeInput {
+  message: { content: { type: string; text?: string }[] };
 }
 
 interface McpConfig {
@@ -20,9 +26,10 @@ const LOST = 'No conversation found with session ID: made-up';
 const DIAGNOSTICS = '\n    at made-up (made-up.js)'.repeat(100);
 
 const [journal = '', ...args] = process.argv.slice(2);
-const isResumed = args.at(-3) === '--resume';
-const session = isResumed ? args.at(-2) : randomUUID();
-const text = args.at(-1) ?? '';
+const isResumed = args.includes('--resume');
+const session = isResumed ? args[args.indexOf('--resume') + 1] : randomUUID();
+const input = readFileSync(0, 'utf8');
+const text = args.includes('--input-format') ? textOf(input) : (args.at(-1) ?? '');
 const question = text.slice(text.indexOf('\n\n') + 2);
 const [, play = '', words = ''] = /\[([\w-]+)\]\s*(.*)/s.exec(question) ?? [];
 
@@ -35,6 +42,11 @@ const say = (words: string): void =>
   print({ type: 'assistant', message: { content: [{ type: 'text', text: words }] } });
 const complete = (result?: string): void =>
   print({ type: 'result', subtype: 'success', is_error: false, result });
+
+function textOf(line: string): string {
+  const { content } = (JSON.parse(line) as ClaudeInput).message;
+  return content.find(({ type }) => type === 'text')?.text ?? '';
+}
 
 function fail(result?: string): void {
   print({ type: 'result', subtype: 'error_during_execution', is_error: true, result });
@@ -64,7 +76,7 @@ async function changeGarden(): Promise<void> {
 note({
   pid: process.pid,
   args,
-  input: readFileSync(0, 'utf8'),
+  input,
   folder: process.cwd(),
   path: process.env['PATH'],
   keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].filter((name) => name in process.env),
