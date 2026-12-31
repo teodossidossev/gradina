@@ -1,11 +1,15 @@
 import { Location } from '@angular/common';
 import { provideHttpClient } from '@angular/common/http';
-import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+  type TestRequest,
+} from '@angular/common/http/testing';
 import { provideLocationMocks, type SpyLocation } from '@angular/common/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import type { Garden, JournalEntry } from '../../../shared/garden.ts';
+import { gardenSchema, type Garden, type JournalEntry } from '../../../shared/garden.ts';
 import sample from '../../../samples/garden.json';
 import { routes } from '../app.routes';
 import { EVENT_SOURCE } from '../garden/garden-data';
@@ -45,8 +49,10 @@ describe('JournalPage', () => {
   let line: EventTarget;
   let harness: RouterTestingHarness;
   let page: HTMLElement;
+  let today: string;
 
   beforeEach(() => {
+    today = '2027-06-28';
     vi.useFakeTimers();
   });
 
@@ -64,7 +70,7 @@ describe('JournalPage', () => {
         provideRouter(routes),
         provideLocationMocks(),
         { provide: EVENT_SOURCE, useValue: () => line },
-        { provide: TODAY, useValue: () => '2027-06-28' },
+        { provide: TODAY, useValue: () => today },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -79,8 +85,10 @@ describe('JournalPage', () => {
     await answer(body);
   }
 
-  async function answer(body: Garden): Promise<void> {
-    http.expectOne('/api/garden').flush({ garden: body, version: 1 });
+  async function answer(body: Garden, owner = false): Promise<void> {
+    http
+      .expectOne('/api/garden')
+      .flush({ garden: body, version: 1, visitor: { name: 'Някой', owner } });
     await settle();
   }
 
@@ -305,6 +313,788 @@ describe('JournalPage', () => {
         expect(textsOf('h2')).toEqual(['2 май']);
       },
     );
+  });
+
+  describe('for an owner', () => {
+    const [blight, picking] = garden.journal as [JournalEntry, JournalEntry];
+    const BLIGHT = '/api/journal/tomato-blight';
+    const PICKING = '/api/journal/pepper-picking';
+    // The sample with the blight changed.
+    const having = (fields: Partial<JournalEntry>): Garden => ({
+      ...garden,
+      journal: [{ ...blight, ...fields }, picking],
+    });
+
+    const openAsOwner = async (url = '/journal', body = garden): Promise<void> => {
+      await openEmpty(url);
+      await answer(body, true);
+    };
+    // The garden comes again, as after every change.
+    const readAgain = async (body: Garden): Promise<void> => {
+      line.dispatchEvent(new Event('change'));
+      // Every answer is an object of its own.
+      await answer({ ...body }, true);
+    };
+    const failReading = async (): Promise<void> => {
+      http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      await settle();
+    };
+    const loseReading = async (): Promise<void> => {
+      line.dispatchEvent(new Event('change'));
+      await failReading();
+    };
+
+    const newForm = (): HTMLFormElement => page.querySelector('form.new')!;
+    const entryAt = (index: number): HTMLElement => entries()[index] as HTMLElement;
+    const wordsIn = (within: Element): string[] => textsOf('[role="alert"]', within);
+    const NOT_SAVED = 'Не се записа. Опитай пак.';
+
+    type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+    const fieldOf = (name: string, within: Element = newForm()): Field => {
+      const label = [...within.querySelectorAll('label')].find((one) => plain(one) === name)!;
+      return document.getElementById(label.htmlFor) as Field;
+    };
+    const WORDS = 'Какво видя, направи или набра?';
+    const write = async (name: string, value: string, within?: Element): Promise<void> => {
+      const field = fieldOf(name, within);
+      field.value = value;
+      field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input'));
+      await settle();
+    };
+    // By its words, as they are seen.
+    const choose = (name: string, option: string, within: Element = newForm()): Promise<void> => {
+      const { options } = fieldOf(name, within) as HTMLSelectElement;
+      return write(name, [...options].find((one) => plain(one) === option)!.value, within);
+    };
+    const chosen = (name: string, within?: Element): string =>
+      plain((fieldOf(name, within) as HTMLSelectElement).selectedOptions[0]!);
+    const standsIn = (within: Element = newForm()): string[] => [
+      fieldOf(WORDS, within).value,
+      fieldOf('Ден', within).value,
+      chosen('Леха', within),
+      chosen('Зеленчук', within),
+      fieldOf('Килограми', within).value,
+    ];
+    const EMPTY = ['', '2027-06-28', 'Без леха', 'Без зеленчук', ''];
+
+    const buttonIn = (within: Element, words: string): HTMLButtonElement =>
+      [...within.querySelectorAll('button')].find((one) => plain(one) === words)!;
+    const press = async (within: Element, words: string): Promise<void> => {
+      const button = buttonIn(within, words);
+      button.focus();
+      button.click();
+      await settle();
+    };
+
+    const expectWrite = (method: string, url: string, body: unknown = null): TestRequest => {
+      const write = http.expectOne({ method, url });
+      expect(write.request.body).toEqual(body);
+      return write;
+    };
+    const keep = async (write: TestRequest, change: object | null): Promise<void> => {
+      write.flush(change, change === null ? { status: 204, statusText: 'No Content' } : {});
+      await settle();
+    };
+    // The write is kept, and the garden is read after it.
+    const finish = async (
+      write: TestRequest,
+      change: object | null,
+      body: Garden,
+    ): Promise<void> => {
+      await keep(write, change);
+      await answer({ ...body }, true);
+    };
+    const refuse = async (write: TestRequest, status: number, body: object): Promise<void> => {
+      write.flush(body, { status, statusText: 'No' });
+      await settle();
+    };
+
+    // A new entry of words alone, and what the garden has of it.
+    const plainEntry = (text: string) => ({
+      day: '2027-06-28',
+      text,
+      bed: null,
+      crop: null,
+      variety: null,
+      kg: null,
+    });
+    const ADDED = { number: 2, id: 'entry-new' };
+    const withAdded = (fields: Partial<JournalEntry>, body = garden): Garden => ({
+      ...body,
+      journal: [
+        ...body.journal,
+        { id: 'entry-new', ...plainEntry('Полях'), treatment: '', ...fields },
+      ],
+    });
+
+    describe('the form', () => {
+      it('is of today and without a bed, whatever day stands in the address', async () => {
+        await openAsOwner('/journal?day=2026-05-02&bed=crate-9');
+        expect(standsIn()).toEqual(EMPTY);
+        expect(textsOf('label', newForm())).toEqual([
+          WORDS,
+          'Ден',
+          'Леха',
+          'Зеленчук',
+          'Килограми',
+        ]);
+      });
+
+      it('has the bed of the address and still the day of today', async () => {
+        await openAsOwner('/journal?day=2026-05-02&bed=crate-1');
+        expect(chosen('Леха')).toBe('Каса 1');
+        expect(fieldOf('Ден').value).toBe('2027-06-28');
+      });
+
+      it('that is empty goes on to the next day, and what is written keeps its own', async () => {
+        await openAsOwner();
+        today = '2027-06-29';
+        await readAgain(garden);
+        expect(fieldOf('Ден').value).toBe('2027-06-29');
+        await write(WORDS, 'Полях');
+        today = '2027-06-30';
+        await readAgain(garden);
+        expect(fieldOf('Ден').value).toBe('2027-06-29');
+      });
+
+      it('has every crop with its varieties below it', async () => {
+        await openAsOwner();
+        const options = textsOf('option', fieldOf('Зеленчук'));
+        expect(options.slice(0, 6)).toEqual([
+          'Без зеленчук',
+          'Домат',
+          'Домат Ранна зора',
+          'Домат Есенна жарава',
+          'Пипер',
+          'Пипер Сладък рог',
+        ]);
+        expect(options).toHaveLength(1 + garden.crops.length + garden.varieties.length);
+      });
+
+      it('takes as many characters as an entry may have', async () => {
+        await openAsOwner();
+        const { maxLength } = fieldOf(WORDS) as HTMLTextAreaElement;
+        const { text } = gardenSchema.shape.journal.unwrap().element.shape;
+        expect(text.safeParse('щ'.repeat(maxLength)).success).toBe(true);
+        expect(text.safeParse('щ'.repeat(maxLength + 1)).success).toBe(false);
+      });
+
+      it.each([
+        ['words', '', '2027-06-28'],
+        ['words but spaces', ' \n', '2027-06-28'],
+        ['a day', 'Полях', ''],
+      ])('cannot be saved without %s', async (_, text, day) => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        expect(buttonIn(newForm(), 'Запиши').disabled).toBe(false);
+        await write(WORDS, text);
+        await write('Ден', day);
+        expect(buttonIn(newForm(), 'Запиши').disabled).toBe(true);
+      });
+
+      it('keeps what stands in it when the garden is read again', async () => {
+        await openAsOwner('/journal?bed=crate-1');
+        await write(WORDS, 'Полях');
+        await write('Ден', '2027-06-20');
+        await choose('Леха', 'Каса 2');
+        await choose('Зеленчук', 'Домат Ранна зора');
+        await write('Килограми', '2.5');
+        await readAgain(withJournal({}));
+        expect(standsIn()).toEqual(['Полях', '2027-06-20', 'Каса 2', 'Домат Ранна зора', '2.5']);
+      });
+
+      it('shows and sends none for a bed and a variety that the garden has no more', async () => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        await choose('Леха', 'Каса 2');
+        await choose('Зеленчук', 'Лук Златна глава');
+        const less = {
+          ...garden,
+          beds: garden.beds.filter(({ id }) => id !== 'crate-2'),
+          varieties: garden.varieties.filter(({ id }) => id !== 'onion-gold'),
+        };
+        await readAgain(less);
+        expect(standsIn()).toEqual(['Полях', ...EMPTY.slice(1)]);
+        await press(newForm(), 'Запиши');
+        await finish(expectWrite('POST', '/api/journal', plainEntry('Полях')), ADDED, less);
+      });
+    });
+
+    describe('a new entry', () => {
+      it('has everything that was written, and no button can be pressed until the garden is read', async () => {
+        await openAsOwner('/journal?bed=crate-1');
+        await write(WORDS, 'Набрах първите.');
+        await write('Ден', '2027-06-27');
+        await choose('Зеленчук', 'Домат Ранна зора');
+        await write('Килограми', '2,5');
+        await press(newForm(), 'Запиши');
+        const sent = {
+          day: '2027-06-27',
+          text: 'Набрах първите.',
+          bed: 'crate-1',
+          crop: 'tomato',
+          variety: 'tomato-dawn',
+          kg: 2.5,
+        };
+        const adding = expectWrite('POST', '/api/journal', sent);
+        const areAllDisabled = (): boolean =>
+          [...page.querySelectorAll('button')].every((one) => one.disabled);
+        expect(areAllDisabled()).toBe(true);
+        await keep(adding, ADDED);
+        expect(areAllDisabled()).toBe(true);
+        expect(fieldOf(WORDS).value).toBe('Набрах първите.');
+
+        await answer(withAdded(sent), true);
+        expect(textsOf('.words')).toEqual([picking.text, 'Набрах първите.', blight.text]);
+        expect(about()[1]).toBe('Домат Ранна зора · Каса 1 · 2,5 кг');
+        expect(
+          [...entryAt(1).querySelectorAll('button')].map((one) => [
+            one.disabled,
+            one.getAttribute('aria-label')?.replaceAll(NBSP, ' '),
+          ]),
+        ).toEqual([
+          [false, 'Поправи записа от 27 юни'],
+          [false, 'Махни записа от 27 юни'],
+          [false, 'Върни записа от 27 юни'],
+        ]);
+        expect(standsIn()).toEqual(['', '2027-06-28', 'Каса 1', 'Без зеленчук', '']);
+        expect(document.activeElement).toBe(entryAt(1));
+      });
+
+      it('of another year than that of the address is seen at once, with „Върни“', async () => {
+        await openAsOwner('/journal?day=2026-05-02&year=2026', twoYears);
+        await write(WORDS, 'Полях');
+        await press(newForm(), 'Запиши');
+        const adding = expectWrite('POST', '/api/journal', plainEntry('Полях'));
+        await finish(adding, ADDED, withAdded({}, twoYears));
+        expect(location().path()).toBe('/journal?day=2026-05-02&year=2027');
+        expect(title()).toEqual(['Дневник 2027']);
+        expect(textsOf('.words')).toEqual([picking.text, 'Полях', blight.text]);
+        expect(textsOf('button', entryAt(1))).toEqual(['Поправи', 'Махни', 'Върни']);
+
+        location().back();
+        await settle();
+        expect(title()).toEqual(['Дневник 2026']);
+      });
+
+      it('puts the year that is seen already in the address without a step for Back', async () => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        await press(newForm(), 'Запиши');
+        const adding = expectWrite('POST', '/api/journal', plainEntry('Полях'));
+        await finish(adding, ADDED, withAdded({}));
+        expect(location().urlChanges.at(-1)).toBe('replace: /journal?year=2027');
+      });
+
+      it.each(['много', '-1', '0', '0,0049', '10000,01', '1e3', '9'.repeat(400)])(
+        'with „%s“ for kilograms is not sent',
+        async (kg) => {
+          await openAsOwner();
+          await write(WORDS, 'Набрах');
+          await write('Килограми', kg);
+          expect(wordsIn(newForm())).toEqual([]);
+          await press(newForm(), 'Запиши');
+          expect(wordsIn(newForm())).toEqual(['Напиши число, например 2,5.']);
+          expect(fieldOf('Килограми').value).toBe(kg);
+          expect(fieldOf('Килограми').getAttribute('aria-invalid')).toBe('true');
+          expect(document.activeElement).toBe(fieldOf('Килограми'));
+          await write('Килограми', '2');
+          expect(wordsIn(newForm())).toEqual([]);
+        },
+      );
+
+      it.each([
+        ['0,01', 0.01],
+        ['0,005', 0.01],
+        ['10 000', 10_000],
+        ['10000,004', 10_000],
+        ['2.5', 2.5],
+      ])('with „%s“ for kilograms is sent with %d', async (text, kg) => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        await write('Килограми', text);
+        await press(newForm(), 'Запиши');
+        const adding = expectWrite('POST', '/api/journal', { ...plainEntry('Полях'), kg });
+        await finish(adding, ADDED, withAdded({ kg }));
+      });
+
+      it.each<[string, (write: TestRequest) => Promise<void>]>([
+        [
+          'is refused',
+          async (write) => {
+            await refuse(write, 400, { error: 'bad_request' });
+            await answer(garden, true);
+          },
+        ],
+        [
+          'does not come to the server',
+          async (write) => {
+            write.error(new ProgressEvent('error'));
+            await settle();
+          },
+        ],
+        [
+          'has no answer',
+          async () => {
+            await vi.advanceTimersByTimeAsync(15_000);
+            await settle();
+          },
+        ],
+      ])('that %s keeps its fields, and the next press sends them again', async (_, fail) => {
+        await openAsOwner();
+        await write(WORDS, 'Набрах');
+        await write('Ден', '2027-06-20');
+        await write('Килограми', '2,5');
+        const sent = { ...plainEntry('Набрах'), day: '2027-06-20', kg: 2.5 };
+        await press(newForm(), 'Запиши');
+        await fail(expectWrite('POST', '/api/journal', sent));
+        expect(wordsIn(newForm())).toEqual([NOT_SAVED]);
+        expect(standsIn()).toEqual(['Набрах', '2027-06-20', 'Без леха', 'Без зеленчук', '2,5']);
+        expect(document.activeElement).toBe(buttonIn(newForm(), 'Запиши'));
+
+        await press(newForm(), 'Запиши');
+        expect(wordsIn(newForm())).toEqual([]);
+        await finish(expectWrite('POST', '/api/journal', sent), ADDED, withAdded(sent));
+        expect(standsIn()).toEqual(EMPTY);
+      });
+
+      describe('when the garden cannot be read after it', () => {
+        const status = (): Element => page.querySelector('[role="status"]')!;
+        const isLocked = (): boolean => buttonIn(entryAt(0), 'Поправи').disabled;
+        const addAndKeep = async (): Promise<void> => {
+          await write(WORDS, 'Полях');
+          await press(newForm(), 'Запиши');
+          await keep(expectWrite('POST', '/api/journal', plainEntry('Полях')), ADDED);
+          expect(isLocked()).toBe(true);
+        };
+        const waitInVain = async (): Promise<void> => {
+          await vi.advanceTimersByTimeAsync(14_999);
+          await settle();
+          expect(isLocked()).toBe(true);
+          await vi.advanceTimersByTimeAsync(1);
+          await settle();
+        };
+        // The write is over, the older garden stands with the words above it, and the way out works.
+        const expectFailedReading = async (): Promise<void> => {
+          expect(isLocked()).toBe(false);
+          expect(standsIn()).toEqual(EMPTY);
+          expect(wordsIn(newForm())).toEqual([]);
+          expect(textsOf('.words')).toEqual([picking.text, blight.text]);
+          expect(plain(status())).toBe('Градината не се зареди. Опитай пак');
+
+          await press(status(), 'Опитай пак');
+          await answer(withAdded({}), true);
+          expect(plain(status())).toBe('');
+          expect(textsOf('button', entryAt(1))).toEqual(['Поправи', 'Махни', 'Върни']);
+        };
+
+        it('is over with the failure, and is seen with the next reading', async () => {
+          await openAsOwner();
+          await addAndKeep();
+          await failReading();
+          await expectFailedReading();
+        });
+
+        it('is over with the failure also when the reading before it had failed', async () => {
+          await openAsOwner();
+          await loseReading();
+          await addAndKeep();
+          await failReading();
+          await expectFailedReading();
+        });
+
+        it('is over with the failure of the reading that a change asks for meanwhile', async () => {
+          await openAsOwner();
+          await loseReading();
+          await addAndKeep();
+          const first = http.expectOne('/api/garden');
+          line.dispatchEvent(new Event('change'));
+          expect(first.cancelled).toBe(true);
+          expect(isLocked()).toBe(true);
+          await failReading();
+          await expectFailedReading();
+        });
+
+        it('is over also when it was refused and the reading before it had failed', async () => {
+          await openAsOwner();
+          await loseReading();
+          await write(WORDS, 'Полях');
+          await press(newForm(), 'Запиши');
+          await refuse(expectWrite('POST', '/api/journal', plainEntry('Полях')), 500, {});
+          expect(isLocked()).toBe(true);
+          await failReading();
+          expect(isLocked()).toBe(false);
+          expect(wordsIn(newForm())).toEqual([NOT_SAVED]);
+          expect(fieldOf(WORDS).value).toBe('Полях');
+          expect(plain(status())).toBe('Градината не се зареди. Опитай пак');
+        });
+
+        it('is over with a failure when no answer comes in time', async () => {
+          await openAsOwner();
+          await addAndKeep();
+          http.expectOne('/api/garden');
+          await waitInVain();
+          await expectFailedReading();
+        });
+
+        it('is over with a failure when no answer comes and the reading before it had failed', async () => {
+          await openAsOwner();
+          await loseReading();
+          await addAndKeep();
+          http.expectOne('/api/garden');
+          await waitInVain();
+          await expectFailedReading();
+        });
+
+        it('is seen when the answer comes late after all', async () => {
+          await openAsOwner();
+          await addAndKeep();
+          const late = http.expectOne('/api/garden');
+          await waitInVain();
+          expect(plain(status())).toContain('Градината не се зареди.');
+          late.flush({
+            garden: withAdded({}),
+            version: 2,
+            visitor: { name: 'Някой', owner: true },
+          });
+          await settle();
+          expect(plain(status())).toBe('');
+          expect(textsOf('.words')).toEqual([picking.text, 'Полях', blight.text]);
+        });
+      });
+
+      it('is seen when the garden can be read again after a failed reading', async () => {
+        await openAsOwner();
+        await loseReading();
+        await write(WORDS, 'Полях');
+        await press(newForm(), 'Запиши');
+        const adding = expectWrite('POST', '/api/journal', plainEntry('Полях'));
+        await finish(adding, ADDED, withAdded({}));
+        expect(textsOf('[role="status"]')).toEqual(['']);
+        expect(textsOf('.words')).toEqual([picking.text, 'Полях', blight.text]);
+        expect(document.activeElement).toBe(entryAt(1));
+      });
+
+      it('is sent once also after two quick presses', async () => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        const button = buttonIn(newForm(), 'Запиши');
+        button.click();
+        button.click();
+        await settle();
+        const adding = expectWrite('POST', '/api/journal', plainEntry('Полях'));
+        await finish(adding, ADDED, withAdded({}));
+      });
+
+      it('does not call back a reader who has left the page', async () => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        await press(newForm(), 'Запиши');
+        const adding = expectWrite('POST', '/api/journal', plainEntry('Полях'));
+        await harness.navigateByUrl('/notes');
+        await finish(adding, ADDED, withAdded({}));
+        expect(location().path()).toBe('/notes');
+      });
+    });
+
+    describe('a correction', () => {
+      it('opens in the place of the entry with all that it has', async () => {
+        await openAsOwner('/journal', having({ kg: 1.234 }));
+        await press(entryAt(1), 'Поправи');
+        expect(textsOf('.words')).toEqual([picking.text]);
+        expect(standsIn(entryAt(1))).toEqual([
+          blight.text,
+          '2027-06-15',
+          'Оранжерия запад',
+          'Домат Ранна зора',
+          '1,23',
+        ]);
+        expect(fieldOf('Лечение', entryAt(1)).value).toBe(blight.treatment);
+        expect((fieldOf('Лечение', entryAt(1)) as HTMLTextAreaElement).maxLength).toBe(2000);
+        expect(textsOf('button', entryAt(1))).toEqual(['Запиши', 'Откажи']);
+        expect(document.activeElement).toBe(fieldOf(WORDS, entryAt(1)));
+
+        await press(entryAt(1), 'Откажи');
+        expect(textsOf('.words')).toEqual([picking.text, blight.text]);
+        expect(document.activeElement).toBe(buttonIn(entryAt(1), 'Поправи'));
+      });
+
+      it('of the words alone sends only them, also when a treatment is written meanwhile', async () => {
+        await openAsOwner();
+        await press(entryAt(1), 'Поправи');
+        await write(WORDS, 'Видях мана.', entryAt(1));
+        await readAgain(having({ treatment: 'Пръскай.' }));
+        expect(fieldOf(WORDS, entryAt(1)).value).toBe('Видях мана.');
+        await press(entryAt(1), 'Запиши');
+        await finish(
+          expectWrite('PATCH', BLIGHT, { text: 'Видях мана.' }),
+          { number: 3 },
+          having({ text: 'Видях мана.', treatment: 'Пръскай.' }),
+        );
+        expect(textsOf('.words')).toEqual([picking.text, 'Видях мана.']);
+        expect(textsOf('.text p', entryAt(1))).toEqual(['Пръскай.']);
+        expect(textsOf('button', entryAt(1))).toEqual(['Поправи', 'Махни', 'Върни']);
+        expect(document.activeElement).toBe(entryAt(1));
+      });
+
+      it.each<[string, () => Promise<void>, Partial<JournalEntry>]>([
+        ['day', () => write('Ден', '2027-06-14', entryAt(1)), { day: '2027-06-14' }],
+        ['bed', () => choose('Леха', 'Без леха', entryAt(1)), { bed: null }],
+        [
+          'variety',
+          () => choose('Зеленчук', 'Домат Есенна жарава', entryAt(1)),
+          { variety: 'tomato-ember' },
+        ],
+        [
+          'plant',
+          () => choose('Зеленчук', 'Без зеленчук', entryAt(1)),
+          { crop: null, variety: null },
+        ],
+        ['kilograms', () => write('Килограми', '1,24', entryAt(1)), { kg: 1.24 }],
+        ['kilograms to none', () => write('Килограми', '', entryAt(1)), { kg: null }],
+        ['treatment', () => write('Лечение', '', entryAt(1)), { treatment: '' }],
+      ])('of the %s alone sends only this', async (_, change, sent) => {
+        await openAsOwner('/journal', having({ kg: 1.234 }));
+        await press(entryAt(1), 'Поправи');
+        await change();
+        await press(entryAt(1), 'Запиши');
+        await finish(expectWrite('PATCH', BLIGHT, sent), { number: 2 }, having(sent));
+      });
+
+      it('closes and sends nothing when nothing differs, also with more decimals than it shows', async () => {
+        await openAsOwner('/journal', having({ kg: 1.234 }));
+        await press(entryAt(1), 'Поправи');
+        await write('Килограми', '1,2', entryAt(1));
+        await write('Килограми', '1,23', entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        expect(textsOf('.words')).toEqual([picking.text, blight.text]);
+        expect(document.activeElement).toBe(buttonIn(entryAt(1), 'Поправи'));
+      });
+
+      it('closes when the server has the same already, and gives nothing to take back', async () => {
+        await openAsOwner();
+        await press(entryAt(1), 'Поправи');
+        await write(WORDS, 'Друго', entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        const patch = expectWrite('PATCH', BLIGHT, { text: 'Друго' });
+        await finish(patch, null, having({ text: 'Друго' }));
+        expect(textsOf('.words')).toEqual([picking.text, 'Друго']);
+        expect(textsOf('button', entryAt(1))).toEqual(['Поправи', 'Махни']);
+      });
+
+      it.each<[string, () => Promise<void>, Partial<JournalEntry>]>([
+        ['it', () => write('Ден', '2026-06-15', entryAt(1)), { day: '2026-06-15' }],
+        ['somebody else', () => write(WORDS, 'Друго', entryAt(1)), { text: 'Друго' }],
+      ])('shows the other year to which %s has moved the entry', async (_, change, sent) => {
+        await openAsOwner();
+        await press(entryAt(1), 'Поправи');
+        await change();
+        await press(entryAt(1), 'Запиши');
+        const body = having({ ...sent, day: '2026-06-15' });
+        await finish(expectWrite('PATCH', BLIGHT, sent), { number: 2 }, body);
+        expect(location().path()).toBe('/journal?year=2026');
+        expect(textsOf('.words')).toEqual([sent.text ?? blight.text]);
+        expect(textsOf('button', entryAt(0))).toEqual(['Поправи', 'Махни', 'Върни']);
+        expect(document.activeElement).toBe(entryAt(0));
+      });
+
+      it('goes with its entry, and does not come back with it', async () => {
+        await openAsOwner();
+        await press(entryAt(1), 'Поправи');
+        await write(WORDS, 'Друго', entryAt(1));
+        await readAgain({ ...garden, journal: [picking] });
+        expect(entries()).toHaveLength(1);
+        await readAgain(garden);
+        expect(textsOf('.words')).toEqual([picking.text, blight.text]);
+      });
+
+      it('that fails keeps its fields, and the next press sends what differs then', async () => {
+        await openAsOwner();
+        await press(entryAt(0), 'Поправи');
+        await write(WORDS, 'Първо', entryAt(0));
+        await press(entryAt(1), 'Поправи');
+        await write(WORDS, 'Второ', entryAt(1));
+        await write('Лечение', 'Изчакай.', entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        const patch = expectWrite('PATCH', BLIGHT, { text: 'Второ', treatment: 'Изчакай.' });
+        await refuse(patch, 500, {});
+        await answer({ ...garden }, true);
+        expect(entries().map(wordsIn)).toEqual([[], [NOT_SAVED]]);
+        expect(entries().map((one) => fieldOf(WORDS, one).value)).toEqual(['Първо', 'Второ']);
+
+        await write('Лечение', blight.treatment, entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        const again = expectWrite('PATCH', BLIGHT, { text: 'Второ' });
+        await finish(again, { number: 2 }, having({ text: 'Второ' }));
+        expect(textsOf('.words')).toEqual(['Второ']);
+        expect(fieldOf(WORDS, entryAt(0)).value).toBe('Първо');
+      });
+    });
+
+    describe('a removal', () => {
+      it('leaves „Върни“ in the place of the entry, and a press brings the entry back', async () => {
+        await openAsOwner();
+        await press(entryAt(1), 'Махни');
+        const removal = expectWrite('DELETE', BLIGHT);
+        expect(removal.request.headers.get('content-type')).toBe('application/json');
+        await finish(removal, { number: 2 }, { ...garden, journal: [picking] });
+        expect(textsOf('.words')).toEqual([picking.text]);
+        expect(textsOf('p', entryAt(1))).toEqual(['Записът от 15 юни е махнат.']);
+        expect(textsOf('button', entryAt(1))).toEqual(['Върни']);
+        expect(document.activeElement).toBe(entryAt(1));
+
+        await press(entryAt(1), 'Върни');
+        await finish(expectWrite('POST', '/api/changes/2/undo', {}), { number: 3 }, garden);
+        expect(textsOf('.words')).toEqual([picking.text, blight.text]);
+        expect(textsOf('button', entryAt(1))).toEqual(['Поправи', 'Махни']);
+        expect(document.activeElement).toBe(entryAt(1));
+      });
+
+      describe('of one of three entries of a day', () => {
+        const day = withJournal({ text: 'Сутрин' }, { text: 'Обед' }, { text: 'Вечер' });
+        const without = (...ids: string[]): Garden => ({
+          ...day,
+          journal: day.journal.filter(({ id }) => !ids.includes(id)),
+        });
+        const GONE = 'Записът от 15 юли е махнат.';
+        const removeAt = async (index: number, id: string): Promise<void> => {
+          await openAsOwner('/journal', day);
+          await press(entryAt(index), 'Махни');
+          await finish(expectWrite('DELETE', `/api/journal/${id}`), { number: 2 }, without(id));
+        };
+
+        it.each([
+          ['oldest', 2, 'entry-0', ['Вечер', 'Обед', GONE]],
+          ['middle', 1, 'entry-1', ['Вечер', GONE, 'Сутрин']],
+          ['newest', 0, 'entry-2', [GONE, 'Обед', 'Сутрин']],
+        ])('leaves „Върни“ in the place of the %s', async (_, index, id, shown) => {
+          await removeAt(index, id);
+          expect(textsOf('.entry > p')).toEqual(shown);
+          expect(textsOf('button', entryAt(index))).toEqual(['Върни']);
+          expect(document.activeElement).toBe(entryAt(index));
+        });
+
+        it('keeps that place when another of them goes and a new one comes', async () => {
+          await removeAt(1, 'entry-1');
+          const added = { day: '2027-07-15', text: 'Нощ' };
+          await readAgain(withAdded(added, without('entry-1', 'entry-2')));
+          expect(textsOf('.entry > p')).toEqual(['Нощ', GONE, 'Сутрин']);
+          await readAgain(withAdded(added, without('entry-1', 'entry-0')));
+          expect(textsOf('.entry > p')).toEqual(['Нощ', 'Вечер', GONE]);
+        });
+
+        it('keeps that place when an older entry is moved to its day', async () => {
+          const [morning, noon] = day.journal as [JournalEntry, JournalEntry];
+          const earlier = { ...morning, day: '2027-07-14' };
+          await openAsOwner('/journal', { ...day, journal: [earlier, noon] });
+          await press(entryAt(0), 'Махни');
+          const removal = expectWrite('DELETE', '/api/journal/entry-1');
+          await finish(removal, { number: 2 }, { ...day, journal: [earlier] });
+          await readAgain({ ...day, journal: [morning] });
+          expect(textsOf('.entry > p')).toEqual([GONE, 'Сутрин']);
+        });
+      });
+
+      it('that fails says so beside its button', async () => {
+        await openAsOwner();
+        await press(entryAt(0), 'Махни');
+        await refuse(expectWrite('DELETE', PICKING), 500, {});
+        await answer({ ...garden }, true);
+        expect(entries().map(wordsIn)).toEqual([[NOT_SAVED], []]);
+        expect(document.activeElement).toBe(buttonIn(entryAt(0), 'Махни'));
+
+        await press(entryAt(0), 'Махни');
+        const removal = expectWrite('DELETE', PICKING);
+        await finish(removal, { number: 2 }, { ...garden, journal: [blight] });
+        expect(wordsIn(page)).toEqual([]);
+      });
+
+      it('of the only entry of a year leaves the year in the list, for its „Върни“', async () => {
+        await openAsOwner('/journal?year=2026', twoYears);
+        await press(entryAt(0), 'Махни');
+        await finish(expectWrite('DELETE', '/api/journal/old'), { number: 2 }, garden);
+        expect(textsOf('.content > p')).toEqual([]);
+        await chooseYear('2027');
+        expect(textsOf('.title option')).toEqual(['2026', '2027']);
+        await chooseYear('2026');
+        expect(textsOf('button', entryAt(0))).toEqual(['Върни']);
+      });
+    });
+
+    describe('„Върни“', () => {
+      const removePicking = async (): Promise<void> => {
+        await openAsOwner();
+        await press(entryAt(0), 'Махни');
+        const removal = expectWrite('DELETE', PICKING);
+        await finish(removal, { number: 2 }, { ...garden, journal: [blight] });
+      };
+
+      it('stands only at the last change', async () => {
+        await removePicking();
+        await press(entryAt(1), 'Поправи');
+        await write(WORDS, 'Друго', entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        const journal = [{ ...blight, text: 'Друго' }];
+        const patch = expectWrite('PATCH', BLIGHT, { text: 'Друго' });
+        await finish(patch, { number: 3 }, { ...garden, journal });
+        expect(entries()).toHaveLength(1);
+        expect(textsOf('button', entryAt(0))).toEqual(['Поправи', 'Махни', 'Върни']);
+      });
+
+      it('takes a new entry away again', async () => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        await press(newForm(), 'Запиши');
+        const adding = expectWrite('POST', '/api/journal', plainEntry('Полях'));
+        await finish(adding, ADDED, withAdded({}));
+        await press(entryAt(1), 'Върни');
+        await finish(expectWrite('POST', '/api/changes/2/undo', {}), { number: 3 }, garden);
+        expect(textsOf('.words')).toEqual([picking.text, blight.text]);
+        expect(document.activeElement).toBe(newForm());
+      });
+
+      it('goes with the entry to the year that it has again', async () => {
+        await openAsOwner();
+        await press(entryAt(1), 'Поправи');
+        await write('Ден', '2026-06-15', entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        const day = '2026-06-15';
+        await finish(expectWrite('PATCH', BLIGHT, { day }), { number: 2 }, having({ day }));
+        await press(entryAt(0), 'Върни');
+        await finish(expectWrite('POST', '/api/changes/2/undo', {}), { number: 3 }, garden);
+        expect(location().path()).toBe('/journal?year=2027');
+        expect(document.activeElement).toBe(entryAt(1));
+      });
+
+      it('has the words of the server beside it when it is refused', async () => {
+        await removePicking();
+        await press(entryAt(0), 'Върни');
+        const text = 'Тази промяна вече е върната.';
+        const answered = { error: 'already_undone', text, later: [] };
+        await refuse(expectWrite('POST', '/api/changes/2/undo', {}), 409, answered);
+        await answer({ ...garden, journal: [blight] }, true);
+        expect(wordsIn(entryAt(0))).toEqual([text]);
+        expect(textsOf('button', entryAt(0))).toEqual(['Върни']);
+      });
+
+      it('says so when nobody knows why it failed, and can be pressed again', async () => {
+        await removePicking();
+        await press(entryAt(0), 'Върни');
+        expectWrite('POST', '/api/changes/2/undo', {}).error(new ProgressEvent('error'));
+        await settle();
+        expect(wordsIn(entryAt(0))).toEqual(['Не се върна. Опитай пак.']);
+        await press(entryAt(0), 'Върни');
+        expect(wordsIn(entryAt(0))).toEqual([]);
+        await finish(expectWrite('POST', '/api/changes/2/undo', {}), { number: 3 }, garden);
+        expect(textsOf('.words')).toEqual([picking.text, blight.text]);
+      });
+    });
+
+    it('nobody else has a field or a button', async () => {
+      await open('/journal?bed=crate-1');
+      expect(textsOf('.words')).toEqual([picking.text, blight.text]);
+      expect(page.querySelectorAll('form, input, textarea, select, button')).toHaveLength(0);
+    });
   });
 
   describe('the way to the other pages', () => {

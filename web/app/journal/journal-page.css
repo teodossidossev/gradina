@@ -33,10 +33,108 @@ app-journal-page h1 {
 }
 
 /* The year of the heading. */
-app-journal-page select {
+app-journal-page .title select {
   font-size: var(--title-size);
   font-weight: 700;
   line-height: 1.2;
+}
+
+app-journal-page .new {
+  margin-bottom: var(--space-5);
+}
+
+/* The day and the bed, the plant and the kilograms: all four beside each other, and two by two on a phone.
+   The names of the plants are the longest. */
+app-journal-page fieldset {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+app-journal-page fieldset > * {
+  grid-column: span 3;
+  min-width: 0;
+}
+
+app-journal-page fieldset .long {
+  grid-column: span 4;
+}
+
+app-journal-page fieldset .short {
+  grid-column: span 2;
+}
+
+@media (max-width: 699.98px) {
+  app-journal-page fieldset {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+app-journal-page fieldset .wide {
+  grid-column: 1 / -1;
+}
+
+app-journal-page label {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-weight: 600;
+}
+
+app-journal-page :is(input, textarea, fieldset select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: var(--space-1) var(--space-2);
+  border: var(--line-thin) solid var(--box-edge);
+  border-radius: var(--corner);
+  background: var(--card);
+  color: inherit;
+  font: inherit;
+}
+
+app-journal-page fieldset select {
+  text-overflow: ellipsis;
+}
+
+app-journal-page textarea {
+  display: block;
+  padding: var(--space-2);
+  resize: vertical;
+}
+
+/* The words stand beside their button, or below it where there is no room. */
+app-journal-page .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: var(--space-3);
+}
+
+app-journal-page .refused {
+  margin: 0;
+  color: var(--refused);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* Below the ring of the field. */
+app-journal-page fieldset .refused {
+  margin-top: var(--space-2);
+}
+
+app-journal-page :is(button, fieldset :is(input, select, textarea)):disabled {
+  color: var(--pale-ink);
+  cursor: default;
+}
+
+app-journal-page button:disabled:hover {
+  border-color: var(--line-strong);
 }
 
 app-journal-page .entry {

@@ -60,6 +60,7 @@ export class GardenData {
   private readonly latestVersion = signal(0);
   private readonly visitorIsOwner = signal(false);
   private readonly readingTaken = new Subject<void>();
+  private readonly readingFailed = new Subject<void>();
   private reading?: Subscription;
   // Whether nobody but a write has asked for that reading.
   private isOnlyAfterWrite = false;
@@ -82,6 +83,9 @@ export class GardenData {
   readonly isOwner = this.visitorIsOwner.asReadonly();
   // Tells of every answer about the garden, once it is taken over, also when there is no garden.
   readonly readings = this.readingTaken.asObservable();
+  // Tells of every reading that failed. The state alone does not: it stays as it is when one fails
+  // right after another, or only follows a write of a tick.
+  readonly failedReadings = this.readingFailed.asObservable();
   readonly ticks = computed<Tick[]>(() => withChanges(this.kept(), this.wishes()));
   // The works whose last press was not kept.
   readonly refused = computed<ReadonlySet<string>>(() => new Set(this.failures().keys()));
@@ -129,8 +133,11 @@ export class GardenData {
           this.take([]);
           this.present.set('absent');
           this.readingTaken.next();
-        } else if (!onlyAfterWrite) {
-          this.present.set('failed');
+        } else {
+          if (!onlyAfterWrite) {
+            this.present.set('failed');
+          }
+          this.readingFailed.next();
         }
       },
     });

@@ -30,31 +30,122 @@
       @case ('failed') {
         <p class="failed">
           Градината не се зареди.
-          <button type="button" (click)="readAgain()">Опитай пак</button>
+          <button type="button" [disabled]="isBusy()" (click)="readAgain()">Опитай пак</button>
         </p>
       }
     }
   </div>
 
+  @if (garden() && isOwner()) {
+    <form
+      #newForm
+      class="new"
+      aria-label="Нов запис"
+      tabindex="-1"
+      novalidate
+      (submit)="save(newEntry(), $event)"
+    >
+      <ng-container [ngTemplateOutlet]="fields" [ngTemplateOutletContext]="{ form: newEntry() }" />
+      <div class="actions">
+        <button type="submit" [disabled]="!canSave(newEntry())">Запиши</button>
+        @if (newEntry().isRefused()) {
+          <ng-container [ngTemplateOutlet]="notSaved" />
+        }
+      </div>
+    </form>
+  }
+
   @for (entry of entries(); track entry.id) {
-    <article class="entry">
-      <h2>
-        <time [attr.datetime]="entry.day">{{ entry.title }}</time>
-      </h2>
-      @if (entry.about) {
-        <p class="about">{{ entry.about }}</p>
-      }
-      <p class="words">{{ entry.text }}</p>
-      @if (entry.treatment.length > 0) {
-        <h3>Лечение</h3>
-        <div class="text">
-          @for (part of entry.treatment; track part.id) {
-            @if (part.title !== null) {
-              <h4>{{ part.title }}</h4>
+    <article #row class="entry" tabindex="-1">
+      @if (entry.correction; as form) {
+        <form
+          [attr.aria-label]="'Поправка на записа от ' + entry.title"
+          novalidate
+          (submit)="save(form, $event)"
+        >
+          <ng-container [ngTemplateOutlet]="fields" [ngTemplateOutletContext]="{ form }" />
+          <div class="actions">
+            <button
+              type="submit"
+              [attr.aria-label]="'Запиши поправката на записа от ' + entry.title"
+              [disabled]="!canSave(form)"
+            >
+              Запиши
+            </button>
+            <button
+              type="button"
+              [attr.aria-label]="'Откажи поправката на записа от ' + entry.title"
+              [disabled]="isBusy()"
+              (click)="close(entry.id)"
+            >
+              Откажи
+            </button>
+            @if (form.isRefused()) {
+              <ng-container [ngTemplateOutlet]="notSaved" />
             }
-            <div [innerHTML]="part.html"></div>
+          </div>
+        </form>
+      } @else {
+        @if (entry.isRemoved) {
+          <p>Записът от {{ entry.title }} е махнат.</p>
+        } @else {
+          <h2>
+            <time [attr.datetime]="entry.day">{{ entry.title }}</time>
+          </h2>
+          @if (entry.about) {
+            <p class="about">{{ entry.about }}</p>
           }
-        </div>
+          <p class="words">{{ entry.text }}</p>
+          @if (entry.treatment.length > 0) {
+            <h3>Лечение</h3>
+            <div class="text">
+              @for (part of entry.treatment; track part.id) {
+                @if (part.title !== null) {
+                  <h4>{{ part.title }}</h4>
+                }
+                <div [innerHTML]="part.html"></div>
+              }
+            </div>
+          }
+        }
+        @if (isOwner()) {
+          <div class="actions">
+            @if (!entry.isRemoved) {
+              <button
+                type="button"
+                [attr.aria-label]="'Поправи записа от ' + entry.title"
+                [disabled]="isBusy()"
+                (click)="correct(entry.entry)"
+              >
+                Поправи
+              </button>
+              <button
+                type="button"
+                [attr.aria-label]="'Махни записа от ' + entry.title"
+                [disabled]="isBusy()"
+                (click)="removeEntry(entry.entry, $event)"
+              >
+                Махни
+              </button>
+              @if (unremoved() === entry.id) {
+                <ng-container [ngTemplateOutlet]="notSaved" />
+              }
+            }
+            @if (entry.undo; as undoing) {
+              <button
+                type="button"
+                [attr.aria-label]="'Върни записа от ' + entry.title"
+                [disabled]="isBusy()"
+                (click)="undo($event)"
+              >
+                Върни
+              </button>
+              @if (undoing.words) {
+                <p class="refused" role="alert">{{ undoing.words }}</p>
+              }
+            }
+          </div>
+        }
       }
     </article>
   } @empty {
@@ -63,3 +154,84 @@
     }
   }
 </div>
+
+<ng-template #notSaved>
+  <p class="refused" role="alert">Не се записа. Опитай пак.</p>
+</ng-template>
+
+<ng-template #fields let-form="form">
+  <!-- What is written on the way would be lost with the fields when the write is over. -->
+  <fieldset [disabled]="isBusy()">
+    <div class="wide">
+      <label [attr.for]="form.key + '-text'">Какво видя, направи или набра?</label>
+      <textarea
+        rows="3"
+        [id]="form.key + '-text'"
+        [attr.maxlength]="longest"
+        [appShown]="form.fields().text"
+        (input)="write(form, 'text', $event)"
+      ></textarea>
+    </div>
+    <div>
+      <label [attr.for]="form.key + '-day'">Ден</label>
+      <!-- Without the last day the year would take more than four digits. -->
+      <input
+        type="date"
+        max="9999-12-31"
+        [id]="form.key + '-day'"
+        [appShown]="dayOf(form)"
+        (input)="write(form, 'day', $event)"
+      />
+    </div>
+    <div>
+      <label [attr.for]="form.key + '-bed'">Леха</label>
+      <select [id]="form.key + '-bed'" (change)="write(form, 'bed', $event)">
+        <option value="" [selected]="bedOf(form) === ''">Без леха</option>
+        @for (bed of beds(); track bed.id) {
+          <option [value]="bed.id" [selected]="bedOf(form) === bed.id">{{ bed.name }}</option>
+        }
+      </select>
+    </div>
+    <div class="long">
+      <label [attr.for]="form.key + '-plant'">Зеленчук</label>
+      <select [id]="form.key + '-plant'" (change)="write(form, 'plant', $event)">
+        <option value="" [selected]="!plantOf(form)">Без зеленчук</option>
+        @for (plant of plants(); track plant.value) {
+          <option [value]="plant.value" [selected]="plantOf(form) === plant">
+            {{ plant.words }}
+          </option>
+        }
+      </select>
+    </div>
+    <div class="short">
+      <label [attr.for]="form.key + '-kg'">Килограми</label>
+      <input
+        type="text"
+        inputmode="decimal"
+        autocomplete="off"
+        [id]="form.key + '-kg'"
+        [attr.aria-invalid]="form.isKgWrong() || null"
+        [attr.aria-describedby]="form.isKgWrong() ? form.key + '-kg-words' : null"
+        [appShown]="form.fields().kg"
+        (input)="write(form, 'kg', $event)"
+      />
+      @if (form.isKgWrong()) {
+        <p class="refused" role="alert" [id]="form.key + '-kg-words'">
+          Напиши число, например 2,5.
+        </p>
+      }
+    </div>
+    @if (form.corrected) {
+      <div class="wide">
+        <label [attr.for]="form.key + '-treatment'">Лечение</label>
+        <textarea
+          rows="3"
+          [id]="form.key + '-treatment'"
+          [attr.maxlength]="longest"
+          [appShown]="form.fields().treatment"
+          (input)="write(form, 'treatment', $event)"
+        ></textarea>
+      </div>
+    }
+  </fieldset>
+</ng-template>
