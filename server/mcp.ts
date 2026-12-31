@@ -10,7 +10,13 @@ import {
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { daysBetween, type Day } from '../shared/day.ts';
-import { day, gardenSchema, type Garden, type Planting } from '../shared/garden.ts';
+import {
+  day,
+  gardenSchema,
+  type Garden,
+  type JournalEntry,
+  type Planting,
+} from '../shared/garden.ts';
 import { LISTS, type Finding, type List } from '../shared/rules.ts';
 import { countOf, pickedBetween, stageOn } from '../shared/season.ts';
 import {
@@ -49,7 +55,7 @@ const INSTRUCTIONS = `
 This server keeps one vegetable garden. Everything in it has an id. Lengths are centimetres, days are
 written as 2027-04-15, and names and texts are Bulgarian. Long texts, such as the plan of a year, are
 notes: read_garden names them and read_note gives one. Chores are scheduled tasks. Ticks record who
-finished when.
+finished when. What was seen, done or picked is an entry of the journal, which read_journal reads.
 
 Read before you change: read_garden for the ground and the ids, read_plantings and read_days for what
 grows when. An answer with next is not whole: ask again with it for the rest. Never invent the id of
@@ -112,6 +118,18 @@ const daysInput = z
 
 const noteInput = z.strictObject({ id: z.string() });
 
+const journalInput = z.strictObject({
+  year: z
+    .int()
+    .min(2000)
+    .max(2200)
+    .optional()
+    .describe('Only of the days of this year, from 2000 to 2200. All years when it is left out.'),
+  bed: z.string().optional().describe('Only those that name the bed with this id.'),
+  crop: z.string().optional().describe('Only those that name the crop with this id.'),
+  next,
+});
+
 // The day has no meaning when a tick is taken away, so a wrong one must not stand in the way of that.
 const tickInput = z.preprocess(
   (args) => {
@@ -172,7 +190,7 @@ function operationSchema(): Record<string, unknown> {
     ...LISTS.flatMap((one) => {
       const item: z.ZodObject =
         // These lists have a default, which wraps their schema.
-        one === 'notes' || one === 'chores'
+        one === 'notes' || one === 'chores' || one === 'journal'
           ? gardenSchema.shape[one].unwrap().element
           : gardenSchema.shape[one].element;
       return [
@@ -287,7 +305,7 @@ function serverFor(store: Store, actor: () => Actor): McpServer {
 
   addTool(server, {
     name: 'read_garden',
-    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties and with the kilograms wanted of each for a season (wishKg, null when nothing is said), and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. Each note has its id, title, year and length in characters here; read_note gives the whole text. The chores are here whole, as they are planned; read_days tells on which days they are due and which are done. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
+    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties and with the kilograms wanted of each for a season (wishKg, null when nothing is said), and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. Each note has its id, title, year and length in characters here; read_note gives the whole text. The chores are here whole, as they are planned; read_days tells on which days they are due and which are done. The journal is in read_journal. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
     input: gardenInput,
     annotations: READS,
     work: (page) => groundOf(readFrom(store), page.next),
@@ -357,6 +375,17 @@ function serverFor(store: Store, actor: () => Actor): McpServer {
       return { note, version };
     },
     help: helpWithIds,
+  });
+
+  addTool(server, {
+    name: 'read_journal',
+    description: `The entries of the journal that match every given field, whole: what was seen, done or picked in the garden. The newest day comes first, and of one day the entry that was added last. ${PAGES}`,
+    input: journalInput,
+    annotations: READS,
+    work: (wanted) => {
+      const { garden, version } = readFrom(store);
+      return pageOf({ journal: journalOf(garden, wanted) }, version, wanted.next);
+    },
   });
 
   addTool(server, {
@@ -574,6 +603,22 @@ function matching(garden: Garden, wanted: z.output<typeof plantingsInput>): Plan
         (to === undefined || stageOn(planting, to) !== 'before'),
     )
     .sort((one, other) => (one.from < other.from ? -1 : one.from > other.from ? 1 : 0));
+}
+
+function journalOf(garden: Garden, wanted: z.output<typeof journalInput>): JournalEntry[] {
+  const { year, bed, crop } = wanted;
+  return (
+    garden.journal
+      .filter(
+        (entry) =>
+          (year === undefined || Number(entry.day.slice(0, 4)) === year) &&
+          (bed === undefined || entry.bed === bed) &&
+          (crop === undefined || entry.crop === crop),
+      )
+      // The list has the entry that was added last at its end, and the sort keeps the order of one day.
+      .reverse()
+      .sort((one, other) => (one.day > other.day ? -1 : one.day < other.day ? 1 : 0))
+  );
 }
 
 function daysOf(

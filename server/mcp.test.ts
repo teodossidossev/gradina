@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import type { Chore, Garden } from '../shared/garden.ts';
+import type { Chore, Garden, JournalEntry } from '../shared/garden.ts';
 import { siteServer } from './http.ts';
 import { openStore, type Store } from './store.ts';
 
@@ -92,7 +92,7 @@ function post(
   });
 }
 
-test('a client of either protocol finds the eight tools and the instructions', async () => {
+test('a client of either protocol finds the nine tools and the instructions', async () => {
   for (const mode of ['legacy', 'auto'] as const) {
     const one = clientOf(mode);
     await connect(one);
@@ -102,6 +102,7 @@ test('a client of either protocol finds the eight tools and the instructions', a
       'list_changes',
       'read_days',
       'read_garden',
+      'read_journal',
       'read_note',
       'read_plantings',
       'tick_work',
@@ -117,12 +118,17 @@ test('a client of either protocol finds the eight tools and the instructions', a
     const reading = tools.find(({ name }) => name === 'read_garden')?.description ?? '';
     assert.match(reading, /chore/);
     assert.match(reading, /wishKg/);
+    assert.match(reading, /read_journal/);
     const instructions = one.getInstructions() ?? '';
+    assert.match(
+      instructions.replace(/\s+/g, ' '),
+      /What was seen, done or picked is an entry of the journal, which read_journal reads\./,
+    );
     assert.match(instructions, /Chores\s+are\s+scheduled\s+tasks\./);
     assert.match(instructions, /Ticks\s+record\s+who\s+finished\s+when\./);
     assert.match(instructions, /try_only/);
     assert.match(instructions, /plan of a year, are\s+notes: read_garden names them/);
-    assert.ok(instructions.split(/\s+/).length <= 170, instructions);
+    assert.ok(instructions.split(/\s+/).length <= 200, instructions);
     await one.close();
   }
 });
@@ -246,6 +252,114 @@ test('an unknown note is answered with the ids of the notes', async () => {
     errors: [{ at: 'notes/plan-2026', text: 'It does not exist.' }],
     known: [{ list: 'notes', ids: ['plan-2027'] }],
   });
+});
+
+const ENTRY: JournalEntry = {
+  id: 'ladybirds',
+  day: '2027-06-20',
+  text: 'Видях калинки.',
+  bed: null,
+  crop: null,
+  variety: null,
+  kg: null,
+  treatment: '',
+};
+
+const entriesWith = async (args: Record<string, unknown> = {}) =>
+  (await ask<{ journal: JournalEntry[] }>('read_journal', args)).journal;
+
+const entryIds = async (args: Record<string, unknown> = {}) =>
+  (await entriesWith(args)).map(({ id }) => id);
+
+test('an entry of the journal is written, read whole and gone after an undo', async () => {
+  const [blight, picking] = SAMPLE.journal;
+  assert.deepEqual(await ask('read_journal'), { journal: [picking, blight] });
+  const { number } = await ask<{ number: number }>('change_garden', {
+    summary: 'Записвам калинките.',
+    operations: [{ do: 'add', list: 'journal', item: ENTRY }],
+  });
+  assert.deepEqual(await entriesWith(), [picking, ENTRY, blight]);
+  await ask('undo_change', { number });
+  assert.deepEqual(await entriesWith(), [picking, blight]);
+});
+
+test('entries are found by year, bed and crop, the newest day and the last added first', async () => {
+  importWith({
+    journal: [
+      { ...ENTRY, id: 'first', day: '2027-12-31', bed: 'crate-1', crop: 'onion' },
+      { ...ENTRY, id: 'new-year', day: '2028-01-01', bed: 'crate-1', crop: 'lettuce' },
+      { ...ENTRY, id: 'oldest', day: '2000-01-01', bed: 'crate-2', crop: 'lettuce' },
+      { ...ENTRY, id: 'latest', day: '2200-12-31' },
+      { ...ENTRY, id: 'second', day: '2027-12-31', bed: 'crate-2', crop: 'onion' },
+    ],
+  });
+  assert.deepEqual(await entryIds(), ['latest', 'new-year', 'second', 'first', 'oldest']);
+  assert.deepEqual(await entryIds({ year: 2027 }), ['second', 'first']);
+  assert.deepEqual(await entryIds({ year: 2000 }), ['oldest']);
+  assert.deepEqual(await entryIds({ year: 2200 }), ['latest']);
+  assert.deepEqual(await entryIds({ year: 2026 }), []);
+  assert.deepEqual(await entryIds({ bed: 'crate-1' }), ['new-year', 'first']);
+  assert.deepEqual(await entryIds({ crop: 'lettuce' }), ['new-year', 'oldest']);
+  assert.deepEqual(await entryIds({ year: 2027, bed: 'crate-1', crop: 'onion' }), ['first']);
+
+  await ask('change_garden', {
+    summary: 'Още една бележка.',
+    operations: [{ do: 'add', list: 'journal', item: { ...ENTRY, day: '2027-12-31' } }],
+  });
+  assert.deepEqual(await entryIds({ year: 2027 }), ['ladybirds', 'second', 'first']);
+});
+
+test('an entry stays when its planting goes, and a bed, crop or variety that it names cannot go', async () => {
+  const { journal } = SAMPLE;
+  await ask('change_garden', {
+    summary: 'Без ранни домати.',
+    operations: [{ do: 'remove', list: 'plantings', id: 'early-tomatoes' }],
+  });
+  assert.deepEqual(await entriesWith({ crop: 'tomato' }), [journal[0]]);
+
+  const bed = { ...SAMPLE.beds.at(-1), id: 'crate-3' };
+  const crop = { ...SAMPLE.crops[0], id: 'mint' };
+  const variety = { ...SAMPLE.varieties[0], id: 'tomato-new' };
+  // Nothing but its own entry names each of these.
+  for (const [list, item, fields, text] of [
+    ['beds', bed, { bed: bed.id }, 'The bed "crate-3" does not exist.'],
+    ['crops', crop, { crop: crop.id }, 'The crop "mint" does not exist.'],
+    [
+      'varieties',
+      variety,
+      { crop: 'tomato', variety: variety.id },
+      'The variety "tomato-new" does not exist.',
+    ],
+  ] as const) {
+    const id = `of-${list}`;
+    await ask('change_garden', {
+      summary: 'Нова бележка.',
+      operations: [
+        { do: 'add', list, item },
+        { do: 'add', list: 'journal', item: { ...ENTRY, id, ...fields } },
+      ],
+    });
+    const { error, errors } = await refusedChange({ do: 'remove', list, id: item.id });
+    assert.equal(error, 'breaks_rules');
+    assert.deepEqual(errors, [{ at: `journal/${id}`, text }]);
+  }
+});
+
+test('an entry outside its limits is refused at its field and changes nothing', async () => {
+  for (const [field, value] of [
+    ['kg', 0],
+    ['kind', 'disease'],
+  ] as const) {
+    const item = { ...ENTRY, [field]: value };
+    const { error, errors } = await refusedChange({ do: 'add', list: 'journal', item });
+    assert.equal(error, 'breaks_rules');
+    assert.deepEqual(
+      errors.map(({ at }) => at),
+      ['journal/ladybirds'],
+    );
+    assert.match(errors[0]?.text ?? '', new RegExp(field));
+  }
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1, ticks: [] });
 });
 
 // The end of the test gives the clock back.
@@ -965,6 +1079,20 @@ test('plantings and days beyond the first hundred are read page by page', async 
   );
 });
 
+test('entries of the journal beyond the first hundred are read page by page', async () => {
+  const journal = copiesOf(230, ENTRY);
+  importWith({ journal });
+  const pages = await pagesOf<{ journal: JournalEntry[] }>('read_journal', { year: 2027 });
+  assert.deepEqual(
+    pages.map((page) => page.journal.length),
+    [100, 100, 30],
+  );
+  assert.deepEqual(
+    pages.flatMap((page) => page.journal),
+    [...journal].reverse(),
+  );
+});
+
 test('chores and late works beyond the first hundred are read page by page', async () => {
   const chore = { ...(SAMPLE.chores[0] as Chore), from: '2027-05-03', to: '2027-05-16' };
   const chores = copiesOf(130, chore);
@@ -1002,7 +1130,7 @@ test('a page of late works is refused after a tick of one of them, so that none 
 
 test('a page of a garden that has changed since is refused, so that nothing is missed', async () => {
   const structures = copiesOf(101, SAMPLE.structures[0]);
-  importWith({ structures, beds: [], plantings: [], chores: [] });
+  importWith({ structures, beds: [], plantings: [], chores: [], journal: [] });
   const { next } = await ask<{ next: string }>('read_garden');
   store.change([{ do: 'garden', fields: { name: 'Нова градина' } }], {
     who: THIS_COMPUTER,
@@ -1045,6 +1173,7 @@ test('without a garden the tools say so', async () => {
     ['read_plantings', {}],
     ['read_days', { from: '2027-04-01', to: '2027-04-07' }],
     ['read_note', { id: 'plan-2027' }],
+    ['read_journal', {}],
     ['tick_work', { work: 'thyme:plant', done: true }],
     ['tick_work', { work: 'thyme:plant', done: false }],
   ] as const) {
@@ -1074,6 +1203,7 @@ test('the schema of an operation explains the fields of a garden', async () => {
     /clockwise/,
     /Bulgarian/,
     /Markdown in Bulgarian, from 1 to 200,000 characters\./,
+    /What was seen, done or picked in the garden\./,
   ]) {
     assert.match(schema, text);
   }
@@ -1112,6 +1242,13 @@ test('arguments outside their limits are refused with their names', async () => 
     ['read_garden', { bed: 'crate-1' }, 'arguments'],
     ['read_note', {}, 'id'],
     ['read_note', { id: 'plan-2027', next: '1-0' }, 'arguments'],
+    ['read_journal', { year: 1999 }, 'year'],
+    ['read_journal', { year: 1999.9999999 }, 'year'],
+    ['read_journal', { year: 2027.5 }, 'year'],
+    ['read_journal', { year: 2200.0000001 }, 'year'],
+    ['read_journal', { year: 2201 }, 'year'],
+    ['read_journal', { year: '2027' }, 'year'],
+    ['read_journal', { variety: 'tomato-dawn' }, 'arguments'],
     ['tick_work', { done: true }, 'work'],
     ['tick_work', { work: 'thyme:plant' }, 'done'],
     ['tick_work', { work: 'thyme:plant', done: true, day: '2026-02-29' }, 'day'],

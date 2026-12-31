@@ -275,6 +275,16 @@ test('the program learns that the page has a button for each change, and that it
   );
 });
 
+test('the program learns to keep the journal, with its treatments apart from the words of the owner', async () => {
+  await askToTheEnd('Днес набрах 2 кг домати.');
+  const guide = (lastStart().args.at(-1) ?? '').split('\n\n')[0] ?? '';
+  assert.match(guide, /entry of the journal at once, of today when no day is told/);
+  assert.match(guide, /do not ask about a bed or a crop/);
+  assert.match(guide, /link to its source/);
+  assert.match(guide, /write only what the owner tells you/);
+  assert.match(guide, /read the journal of all years/);
+});
+
 test('the program runs in a folder of its own, beside Node, without input and without keys', async (t) => {
   const before = { ...process.env };
   t.after(() => {

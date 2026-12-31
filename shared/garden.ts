@@ -235,6 +235,36 @@ const chore = z
     'Work that no planting tells of itself, such as feeding the plants or putting a net over them.',
   );
 
+const journalEntry = z
+  .strictObject({
+    id: ownId,
+    day,
+    text: z
+      .string()
+      .min(1)
+      .max(2000)
+      .describe(
+        "The owner's own words in Bulgarian, from 1 to 2000 characters. Add only what the owner tells you, such as what has helped.",
+      ),
+    bed: id.nullable().describe('The id of the bed, or null when none is named.'),
+    crop: id
+      .nullable()
+      .describe(
+        'The id of the crop, or null when none is named. When a variety is named, give its crop too.',
+      ),
+    variety: id.nullable().describe('The id of the variety, or null when none is named.'),
+    kg: weight
+      .nullable()
+      .describe('How much was picked in kilograms, or null when no weight is given.'),
+    treatment: z
+      .string()
+      .max(2000)
+      .describe(
+        'A short treatment in Bulgarian with a link to its source, in Markdown up to 2000 characters. Use "" when there is none.',
+      ),
+  })
+  .describe('What was seen, done or picked in the garden.');
+
 export const gardenSchema = z.strictObject({
   name,
   area: z
@@ -258,6 +288,7 @@ export const gardenSchema = z.strictObject({
   // A file from before one of these lists does not have it.
   notes: z.array(gardenNote).default([]),
   chores: z.array(chore).default([]),
+  journal: z.array(journalEntry).default([]),
 });
 
 export type Garden = z.infer<typeof gardenSchema>;
@@ -268,3 +299,4 @@ export type Variety = z.infer<typeof variety>;
 export type Planting = z.infer<typeof planting>;
 export type GardenNote = z.infer<typeof gardenNote>;
 export type Chore = z.infer<typeof chore>;
+export type JournalEntry = z.infer<typeof journalEntry>;

@@ -603,5 +603,27 @@
       "everyWeeks": null,
       "note": "Остава до октомври."
     }
+  ],
+  "journal": [
+    {
+      "id": "tomato-blight",
+      "day": "2027-06-15",
+      "text": "Видях мана по доматите Ранна зора.",
+      "bed": "greenhouse-west",
+      "crop": "tomato",
+      "variety": "tomato-dawn",
+      "kg": null,
+      "treatment": "Отстрани болните листа. [Източник](https://example.com/)"
+    },
+    {
+      "id": "pepper-picking",
+      "day": "2027-07-15",
+      "text": "Набрах 1,2 кг пипер.",
+      "bed": "greenhouse-east",
+      "crop": "pepper",
+      "variety": null,
+      "kg": 1.2,
+      "treatment": ""
+    }
   ]
 }
