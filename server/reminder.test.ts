@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test, type TestContext } from 'node:test';
 import type { Chore, Garden } from '../shared/garden.ts';
+import type { ForecastDay } from '../shared/weather.ts';
 import { dailyReminder, type Reminder, type ReminderOptions } from './reminder.ts';
 import { openStore, type Store } from './store.ts';
 
@@ -93,6 +94,7 @@ function startReminder(options: Partial<ReminderOptions> = {}): void {
     topic: TOPIC,
     address: ADDRESS,
     store,
+    weather: forecastOf({}),
     service: `http://127.0.0.1:${(service.address() as AddressInfo).port}/`,
     now: () => new Date(),
     ...options,
@@ -100,6 +102,20 @@ function startReminder(options: Partial<ReminderOptions> = {}): void {
   reminders.push(reminder);
   reminder.start();
 }
+
+// A forecast that knows only these days, each one mild but for what is given.
+const forecastOf = (days: Record<string, Partial<ForecastDay>>) => () =>
+  Promise.resolve(
+    Object.entries(days).map(([day, weather]): ForecastDay => ({
+      day,
+      minC: 12,
+      maxC: 24,
+      rainMm: 0,
+      code: 0,
+      gustKmh: 15,
+      ...weather,
+    })),
+  );
 
 // The clock of the test, which the reminder and its timer follow.
 function clockAt(t: TestContext, time: string) {
@@ -247,6 +263,158 @@ for (const title of ['Полей касите', 'Полей касите.', 'П�
     assert.deepEqual(await messages(1), [messageOf('2027-04-07', 'Днес: Полей касите.')]);
   });
 }
+
+const COLD_NIGHT = 'Тази нощ 2 °C. Покрий: Домат, Пипер.';
+const COLD_MORNING = messageOf('2027-05-20', `Днес: извади Лук Златна глава. ${COLD_NIGHT}`);
+const COLD_EVENING = messageOf('2027-05-20', COLD_NIGHT);
+const ONION_MORNING = messageOf('2027-05-20', 'Днес: извади Лук Златна глава.');
+// The first message after that of 2027-05-20 when the weather gives none.
+const FEEDING_ENDS = messageOf('2027-05-23', 'Днес: Подхрани зеленчуците; Махни колтуците.');
+
+test('before a cold night the crops to cover are told after the works, and once more at 17 o’clock', async (t) => {
+  importGarden(SAMPLE);
+  const clock = clockAt(t, '2027-05-20T06:00');
+  let minC = 2;
+  startReminder({ weather: () => forecastOf({ '2027-05-20': {}, '2027-05-21': { minC } })() });
+  clock.tick(HOUR);
+  assert.deepEqual(await messages(1), [COLD_MORNING]);
+  minC = 3;
+  clock.tick(10 * HOUR - MINUTE);
+  // A message that went out too early would have the temperature from before.
+  minC = 2;
+  clock.tick(MINUTE);
+  assert.deepEqual(await messages(2), [COLD_MORNING, COLD_EVENING]);
+  clock.tick(3 * DAY);
+  assert.deepEqual(await messages(3), [COLD_MORNING, COLD_EVENING, FEEDING_ENDS]);
+});
+
+for (const [what, days] of [
+  ['a night of exactly the degrees of the crops', { '2027-05-20': {}, '2027-05-21': { minC: 5 } }],
+  ['no forecast', {}],
+] as const) {
+  test(`with ${what} the morning has only the works and nothing comes at 17`, async (t) => {
+    importGarden(SAMPLE);
+    const clock = clockAt(t, '2027-05-20T06:00');
+    startReminder({ weather: forecastOf(days) });
+    clock.tick(HOUR);
+    assert.deepEqual(await messages(1), [ONION_MORNING]);
+    clock.tick(3 * DAY);
+    assert.deepEqual(await messages(2), [ONION_MORNING, FEEDING_ENDS]);
+  });
+}
+
+for (const [what, day, nextDay, works] of [
+  ['planted today is covered', '2027-04-08', '2027-04-09', 'засади Домат Ранна зора, 10 бр.'],
+  ['cleared today is not covered', '2027-10-15', '2027-10-16', 'извади Пипер Сладък рог.'],
+] as const) {
+  test(`what is ${what}`, async (t) => {
+    importGarden(SAMPLE);
+    const clock = clockAt(t, `${day}T06:00`);
+    startReminder({ weather: forecastOf({ [day]: {}, [nextDay]: { minC: 2 } }) });
+    const night = 'Тази нощ 2 °C. Покрий: Домат.';
+    const morning = messageOf(day, `Днес: ${works} ${night}`);
+    clock.tick(HOUR);
+    assert.deepEqual(await messages(1), [morning]);
+    clock.tick(10 * HOUR);
+    assert.deepEqual(await messages(2), [morning, messageOf(day, night)]);
+  });
+}
+
+test('a day without works has a message in the morning when there is a warning, and none at 17', async (t) => {
+  importGarden(SAMPLE);
+  const clock = clockAt(t, '2027-05-22T06:00');
+  startReminder({ weather: forecastOf({ '2027-05-22': { rainMm: 14 }, '2027-05-23': {} }) });
+  clock.tick(HOUR);
+  const rain = messageOf('2027-05-22', 'Силен дъжд, 14 мм: не поливай.');
+  assert.deepEqual(await messages(1), [rain]);
+  clock.tick(DAY);
+  assert.deepEqual(await messages(2), [rain, FEEDING_ENDS]);
+});
+
+test('three works at most are told, and every warning after them', async (t) => {
+  importGarden(withChores('2027-05-20', ['Полей', 'Плеви', 'Копай']));
+  const clock = clockAt(t, '2027-05-20T06:00');
+  const today = { maxC: 36, rainMm: 14, code: 95, gustKmh: 72 };
+  startReminder({ weather: forecastOf({ '2027-05-20': today, '2027-05-21': { minC: 2 } }) });
+  clock.tick(HOUR);
+  const works = 'Днес: извади Лук Златна глава; Полей; Плеви; още 1.';
+  const warnings =
+    'Жега до 36 °C. Силен дъжд, 14 мм: не поливай. Гръмотевична буря. Вятър до 72 км/ч.';
+  const whole = messageOf('2027-05-20', `${works} ${COLD_NIGHT} ${warnings}`);
+  assert.deepEqual(await messages(1), [whole]);
+  clock.tick(10 * HOUR);
+  assert.deepEqual(await messages(2), [whole, COLD_EVENING]);
+});
+
+const COLD_FORECAST = forecastOf({ '2027-05-20': {}, '2027-05-21': { minC: 2 } });
+
+test('a site that starts between 7 and 17 sends the message of 17', async (t) => {
+  importGarden(SAMPLE);
+  const clock = clockAt(t, '2027-05-20T07:30');
+  startReminder({ weather: COLD_FORECAST });
+  clock.tick(10 * HOUR);
+  assert.deepEqual(await messages(1), [COLD_EVENING]);
+});
+
+test('a site that starts after 17 sends nothing more that day', async (t) => {
+  importGarden(SAMPLE);
+  const clock = clockAt(t, '2027-05-20T17:30');
+  startReminder({ weather: COLD_FORECAST });
+  clock.tick(3 * DAY);
+  assert.deepEqual(await messages(1), [FEEDING_ENDS]);
+});
+
+test('a computer that slept only at 17 sends that message when it wakes in the evening', async (t) => {
+  importGarden(SAMPLE);
+  const clock = clockAt(t, '2027-05-20T06:00');
+  let slept = 0;
+  startReminder({ now: () => new Date(Date.now() + slept), weather: COLD_FORECAST });
+  clock.tick(HOUR);
+  await messages(1);
+  slept = 12 * HOUR;
+  clock.tick(MINUTE);
+  assert.deepEqual(await messages(2), [COLD_MORNING, COLD_EVENING]);
+});
+
+test('a computer that slept at 7 and at 17 sends only the morning message, which has the night too', async (t) => {
+  importGarden(SAMPLE);
+  const clock = clockAt(t, '2027-05-20T06:00');
+  let slept = 0;
+  startReminder({ now: () => new Date(Date.now() + slept), weather: COLD_FORECAST });
+  slept = 12 * HOUR;
+  clock.tick(MINUTE);
+  assert.deepEqual(await messages(1), [COLD_MORNING]);
+  clock.tick(3 * DAY);
+  assert.deepEqual(await messages(2), [COLD_MORNING, FEEDING_ENDS]);
+});
+
+test('a computer that slept at 17 and wakes after midnight sends nothing about the night before', async (t) => {
+  importGarden(SAMPLE);
+  const clock = clockAt(t, '2027-05-20T07:30');
+  let slept = 0;
+  // Both nights are cold, and a message before 7 would have another temperature than the right one.
+  let minC = 3;
+  const weather = () => forecastOf({ '2027-05-21': { minC }, '2027-05-22': { minC } })();
+  startReminder({ now: () => new Date(Date.now() + slept), weather });
+  slept = 18 * HOUR;
+  clock.tick(HOUR);
+  minC = 2;
+  slept = 23 * HOUR + 30 * MINUTE;
+  clock.tick(HOUR);
+  assert.deepEqual(await messages(1), [messageOf('2027-05-21', COLD_NIGHT)]);
+});
+
+test('a clock that is set back over 17 does not send the message of the evening again', async (t) => {
+  importGarden(SAMPLE);
+  const clock = clockAt(t, '2027-05-20T16:59');
+  let ahead = 0;
+  startReminder({ now: () => new Date(Date.now() + ahead), weather: COLD_FORECAST });
+  clock.tick(MINUTE);
+  await messages(1);
+  ahead = -10 * MINUTE;
+  clock.tick(3 * DAY);
+  assert.deepEqual(await messages(2), [COLD_EVENING, FEEDING_ENDS]);
+});
 
 const SHOOTS_BEGIN = messageOf('2027-05-24', 'Днес: Махни колтуците.');
 const SHOOTS_END = messageOf('2027-05-30', 'Днес: Махни колтуците.');

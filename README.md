@@ -119,7 +119,18 @@ in its place, `journalctl --user -u gradina` tells why.
 ### Get the works of the day on your phone
 
 At 7 in the morning the site can send the works that begin or end on that day to your phone, through
-[ntfy](https://ntfy.sh/). A day without such works, or with all of them ticked off, has no message.
+[ntfy](https://ntfy.sh/). The same message warns of the weather:
+
+- of a night that is too cold for something in the beds, with the names of the crops to cover;
+- of heat from 35 °C on, of rain from 10 mm on, of a storm, and of gusts of wind from 60 km/h on.
+
+At 17 a second message comes when something has to be covered for the night. A morning without works to
+do and without a warning has no message, and neither has an evening with nothing to cover.
+
+The warnings need `GRADINA_PLACE`, as [above](#get-the-forecast): the site then asks for the forecast at
+7 and at 17 too. A crop is named only when the garden says below how many degrees it has to be covered.
+Tell that to [the assistant below](#let-an-assistant-work-on-it), for example: “Cover the tomatoes below
+5 degrees.” The forecast is for the open air, so plants in a greenhouse are named too.
 
 Choose a long random topic, because whoever knows it reads the messages. This makes one:
 
@@ -139,9 +150,11 @@ GRADINA_ADDRESS=https://garden.example.ts.net
 When the address has a port, it belongs there too: `https://garden.example.ts.net:8443`. Without the
 address the message comes without a link, and without the topic no message goes out.
 
-The names of the crops and of their varieties, and the titles of the chores, go to ntfy.sh as they are.
-A message that was not sent does not go out again, and `journalctl --user -u gradina` tells why. When
-the site does not run at 7, that day has no message. A computer that slept at 7 sends it when it wakes.
+The names of the crops and of their varieties, the titles of the chores and the warnings go to ntfy.sh as
+they are. A message that was not sent does not go out again, and `journalctl --user -u gradina` tells
+why. When the site does not run at 7 or at 17, the message of that hour does not come. A computer that
+slept at that hour sends it when it wakes on the same day, and after a sleep over both hours only that of
+the morning, which tells of the night too.
 
 ### Put a copy back
 

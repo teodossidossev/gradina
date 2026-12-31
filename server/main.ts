@@ -25,11 +25,11 @@ try {
 
 const { port, data, hosts, owners, assistant, place, topic, address, commit } = settings;
 const copies = nightlyCopies({ data, folder: settings.copies, now: () => new Date() });
-const reminder = dailyReminder({ topic, address, store });
+const weather = weatherOf({ place });
+const reminder = dailyReminder({ topic, address, store, weather });
 const health = () => ({ commit, copy: copies.newest() });
 const chat = { folder: data, assistant };
 const photos = join(data, 'photos');
-const weather = weatherOf({ place });
 const server = siteServer({ web, store, hosts, owners, health, chat, photos, weather });
 
 // Only this machine reaches the port. Everybody else comes through `tailscale serve`.
