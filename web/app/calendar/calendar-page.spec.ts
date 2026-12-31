@@ -155,7 +155,7 @@ describe('CalendarPage', () => {
 
   // Everything below the top in its order: the months, the weeks with their works, and the rest.
   const outline = (): string[] =>
-    textsOf('.content h2, .content h3, .content .nothing, .content label, .content .end');
+    textsOf('.content :is(h2, h3, .nothing, label, .end, .reminders)');
   const upTo = (end: string): string[] => outline().slice(0, outline().indexOf(end));
 
   it('tells its styles how high its top is, as the map does', async () => {
@@ -831,36 +831,44 @@ describe('CalendarPage', () => {
   describe('the link to the reminders', () => {
     const reminders =
       'ntfy://ntfy.sh/made-up-topic?display=%D0%93%D1%80%D0%B0%D0%B4%D0%B8%D0%BD%D0%B0%D1%82%D0%B0';
+    const words = 'Напомняния на телефона: Отвори в ntfy';
     const answerFor = (visitor: object): Promise<void> => answer(garden, [], visitor);
-
-    it('is the last thing on the page of a visitor who gets one', async () => {
-      await openEmpty('/calendar');
-      weather.flush({ days: WEEK });
+    // On a day on which the sample has late works.
+    const openWith = async (forecast: ForecastDay[]): Promise<void> => {
+      await openEmpty('/calendar', '2027-06-28');
+      weather.flush({ days: forecast });
       await answerFor({ name: 'Стопанин', owner: true, reminders });
-      const last = page.querySelector('.content > :last-child')!;
-      expect(outline().slice(-2)).toEqual([
-        'Край на 2027.',
-        'Напомняния на телефона: Отвори в ntfy',
-      ]);
-      expect(plain(last)).toBe('Напомняния на телефона: Отвори в ntfy');
-      const link = last.querySelector('a')!;
-      expect(plain(link)).toBe('Отвори в ntfy');
-      expect(link.getAttribute('href')).toBe(reminders);
+    };
+
+    it('stands once, below the weather and above everything else', async () => {
+      await openWith(WEEK);
+      expect(outline().slice(0, 4)).toEqual(['Времето', words, 'Закъсняло', 'Юни']);
+      const links = page.querySelectorAll('a[href^="ntfy:"]');
+      expect([...links].map(plain)).toEqual(['Отвори в ntfy']);
+      expect(links[0]?.getAttribute('href')).toBe(reminders);
+    });
+
+    it('is the first thing on the page without a forecast', async () => {
+      await openWith([]);
+      expect(outline().slice(0, 3)).toEqual([words, 'Закъсняло', 'Юни']);
+      expect(plain(page.querySelector('.content > :first-child')!)).toBe(words);
+    });
+
+    it('leaves the end of the page to the end of the year', async () => {
+      await openWith(WEEK);
+      expect(plain(page.querySelector('.content > :last-child')!)).toBe('Край на 2027.');
     });
 
     it('is not there, and neither are its words, for an owner who gets none', async () => {
       await openEmpty('/calendar');
       weather.flush({ days: [] });
       await answerFor({ name: 'Стопанин', owner: true });
-      expect(textsOf('.end')).toHaveLength(1);
       expect(plain(page)).not.toMatch(/Напомняния|ntfy/);
       expect(page.querySelector('a[href^="ntfy:"]')).toBeNull();
     });
 
     it('goes away when the visitor no longer gets one', async () => {
-      await openEmpty('/calendar');
-      weather.flush({ days: [] });
-      await answerFor({ name: 'Стопанин', owner: true, reminders });
+      await openWith([]);
       line.dispatchEvent(new Event('change'));
       await answerFor({ name: 'Гост', owner: false });
       expect(plain(page)).not.toMatch(/Напомняния|ntfy/);
