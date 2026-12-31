@@ -8,7 +8,15 @@ import { ANSWER_WITHIN_MS, GardenData } from '../garden/garden-data';
 const READ_AGAIN_MS = 2000;
 
 // The answers after which it is sure that the question was not kept.
-const REFUSALS = ['forbidden', 'too_large', 'bad_request', 'closing', 'no_garden', 'busy'];
+const REFUSALS = [
+  'forbidden',
+  'too_large',
+  'bad_request',
+  'closing',
+  'no_garden',
+  'no_entry',
+  'busy',
+];
 
 const NOT_UNDONE = 'Не се върна. Опитай пак.';
 
@@ -117,8 +125,9 @@ export class ChatData {
       });
   }
 
-  // `onKept` is called when the server has the question, and never when it has not.
-  ask(question: string, onKept: () => void): void {
+  // The entry is the id of the one that the question is about, or undefined, which is not sent. `onKept`
+  // is called when the server has the question, and never when it has not.
+  ask(question: string, entry: string | undefined, onKept: () => void): void {
     if (this.isBusy()) {
       return;
     }
@@ -127,7 +136,7 @@ export class ChatData {
     this.isUnsent.set(false);
     this.isSending.set(true);
     this.http
-      .post<Partial<ChatQuestion> | null>('/api/chat', { question })
+      .post<Partial<ChatQuestion> | null>('/api/chat', { question, entry })
       .pipe(timeout(ANSWER_WITHIN_MS))
       .subscribe({
         next: (kept) => {

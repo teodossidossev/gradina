@@ -9,6 +9,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import type { ChatChange, ChatQuestion } from '../../../shared/chat.ts';
+import type { Garden, JournalEntry } from '../../../shared/garden.ts';
 import sample from '../../../samples/garden.json';
 import { routes } from '../app.routes';
 import { EVENT_SOURCE } from '../garden/garden-data';
@@ -40,6 +41,18 @@ const changed = (number: number, undone = false): ChatChange => ({
   undone,
 });
 
+// The names of two photos on the server.
+const LEAF = `${'a'.repeat(64)}.jpg`;
+const FRUIT = `${'b'.repeat(64)}.jpg`;
+
+// The sample with its first entry changed: by itself it is „tomato-blight“ of 15 June, without photos.
+const withEntry = (fields: Partial<JournalEntry> = {}): Garden => {
+  const garden = sample as Garden;
+  const [first, ...others] = garden.journal;
+  const photographed = { day: '2027-06-28', photos: [LEAF, FRUIT] };
+  return { ...garden, journal: [{ ...first!, ...photographed, ...fields }, ...others] };
+};
+
 describe('ChatPage', () => {
   let http: HttpTestingController;
   let harness: RouterTestingHarness;
@@ -70,6 +83,7 @@ describe('ChatPage', () => {
     url = '/chat',
     hasGarden = true,
     isAnswered = true,
+    garden = sample as Garden,
   } = {}): Promise<void> {
     TestBed.configureTestingModule({
       providers: [
@@ -88,7 +102,7 @@ describe('ChatPage', () => {
     harness = await RouterTestingHarness.create(url);
     page = harness.routeNativeElement as HTMLElement;
     if (isAnswered) {
-      answerGarden(hasGarden);
+      answerGarden(hasGarden, 1, garden);
     }
     await pass(0);
   }
@@ -98,10 +112,10 @@ describe('ChatPage', () => {
     await tell(questions, owner);
   }
 
-  function answerGarden(isThere: boolean, version = 1): void {
+  function answerGarden(isThere: boolean, version = 1, garden = sample as Garden): void {
     const request = http.expectOne('/api/garden');
     if (isThere) {
-      request.flush({ garden: sample, version, visitor: { name: 'Гост', owner: false } });
+      request.flush({ garden, version, visitor: { name: 'Гост', owner: false } });
     } else {
       request.flush({ error: 'no_garden' }, { status: 404, statusText: 'No' });
     }
@@ -644,6 +658,237 @@ describe('ChatPage', () => {
     });
   });
 
+  describe('a question about an entry of the journal', () => {
+    const ABOUT = '/chat?day=2027-04-12&bed=crate-1&entry=tomato-blight';
+    const ORDINARY = '/chat?day=2027-04-12&bed=crate-1';
+    const NOTHING = { words: [], photos: [] };
+
+    const address = (): string => TestBed.inject(Router).url;
+    // What the page says above the field, and the photos there.
+    const above = () => ({
+      words: textsOf('form [role="group"] p'),
+      photos: [...page.querySelectorAll<HTMLImageElement>('form img')].map((one) => [
+        one.getAttribute('src'),
+        one.alt.replace(/\s+/g, ' '),
+      ]),
+    });
+    const OF_JUNE = {
+      words: ['За записа от 28 юни'],
+      photos: [
+        [`/api/photos/${LEAF}`, 'Снимка 1 от 28 юни'],
+        [`/api/photos/${FRUIT}`, 'Снимка 2 от 28 юни'],
+      ],
+    };
+
+    async function openAbout(garden = withEntry(), questions: ChatQuestion[] = []): Promise<void> {
+      await openEmpty({ url: ABOUT, garden });
+      await tell(questions);
+    }
+
+    async function ask(text = 'Какво е това?'): Promise<TestRequest> {
+      await write(text);
+      await press('Попитай');
+      return sending();
+    }
+
+    it('has the day and the photos of the entry above an empty field, and is sent with its id', async () => {
+      await openAbout();
+      expect(above()).toEqual(OF_JUNE);
+      expect(field()!.value).toBe('');
+      const request = await ask();
+      expect(request.request.body).toEqual({ question: 'Какво е това?', entry: 'tomato-blight' });
+      expect(address()).toBe(ABOUT);
+      request.flush(answered(1, 'Мана.', { question: 'Какво е това?', entry: 'tomato-blight' }));
+      await pass(0);
+      expect(address()).toBe(ORDINARY);
+      expect(above()).toEqual(NOTHING);
+
+      expect((await ask('А после?')).request.body).toEqual({ question: 'А после?' });
+    });
+
+    it('says the year of an entry of another year', async () => {
+      await openAbout(withEntry({ day: '2026-06-28' }));
+      expect(above().words).toEqual(['За записа от 28 юни 2026']);
+    });
+
+    it('has only the day of an entry without photos', async () => {
+      await openAbout(sample as Garden);
+      expect(above()).toEqual({ words: ['За записа от 15 юни'], photos: [] });
+      expect(page.querySelector('form ul')).toBeNull();
+    });
+
+    it('is an ordinary one after „Без записа“, and what was written stays', async () => {
+      await openAbout();
+      await write('Кога садя?');
+      buttonOf('Без записа')!.focus();
+      await press('Без записа');
+      expect(above()).toEqual(NOTHING);
+      expect(buttonOf('Без записа')).toBeUndefined();
+      expect(address()).toBe(ORDINARY);
+      // The button is gone, and the keyboard goes on from the field.
+      expect(document.activeElement).toBe(field());
+      await press('Попитай');
+      expect(sending().request.body).toEqual({ question: 'Кога садя?' });
+    });
+
+    it('is an ordinary one when the garden has no such entry', async () => {
+      await openAbout({ ...withEntry(), journal: [] });
+      expect(above()).toEqual(NOTHING);
+      expect(buttonOf('Без записа')).toBeUndefined();
+      expect((await ask()).request.body).toEqual({ question: 'Какво е това?' });
+    });
+
+    it('is not for a visitor who may not ask', async () => {
+      await openEmpty({ url: ABOUT, garden: withEntry() });
+      await tell([], false);
+      expect(words()).not.toContain('За записа');
+    });
+
+    it('cannot be sent before the garden tells whether it has the entry', async () => {
+      await openEmpty({ url: ABOUT, isAnswered: false });
+      await tell([]);
+      expect(above()).toEqual({ words: ['Зареждам записа…'], photos: [] });
+      await write('Какво е това?');
+      expect(buttonOf('Попитай')!.disabled).toBe(true);
+      await pressKey({ key: 'Enter' });
+      http.expectNone({ method: 'POST', url: '/api/chat' });
+
+      answerGarden(true, 1, withEntry());
+      await pass(0);
+      await tell([]);
+      expect(above()).toEqual(OF_JUNE);
+      await press('Попитай');
+      expect(sending().request.body).toEqual({ question: 'Какво е това?', entry: 'tomato-blight' });
+    });
+
+    describe('when the garden cannot be read', () => {
+      beforeEach(async () => {
+        await openEmpty({ url: ABOUT, isAnswered: false });
+        await tell([]);
+        await lose(http.expectOne('/api/garden'));
+        await write('Какво е това?');
+      });
+
+      it('does not lose its entry in silence: the page says so and tries again', async () => {
+        expect(above()).toEqual({ words: ['Записът не се зареди.'], photos: [] });
+        expect(buttonOf('Попитай')!.disabled).toBe(true);
+        await press('Опитай пак');
+        expect(above().words).toEqual(['Зареждам записа…']);
+        answerGarden(true, 1, withEntry());
+        await pass(0);
+        await tell([]);
+        expect(above()).toEqual(OF_JUNE);
+        expect(buttonOf('Опитай пак')).toBeUndefined();
+        await press('Попитай');
+        expect(sending().request.body).toEqual({
+          question: 'Какво е това?',
+          entry: 'tomato-blight',
+        });
+      });
+
+      it('is an ordinary one after „Без записа“', async () => {
+        await press('Без записа');
+        expect(above()).toEqual(NOTHING);
+        await press('Попитай');
+        expect(sending().request.body).toEqual({ question: 'Какво е това?' });
+      });
+    });
+
+    it('is not kept after the refusal no_entry, and the page says so', async () => {
+      await openAbout();
+      await refuse(await ask(), 400, 'no_entry');
+      noReading();
+      expect(refusals()).toEqual([NOT_SENT]);
+      expect(field()!.value).toBe('Какво е това?');
+      expect(buttonOf('Попитай')!.disabled).toBe(false);
+      expect(address()).toBe(ABOUT);
+    });
+
+    it('takes the entry out of the address also when only the conversation tells that it is kept', async () => {
+      await openAbout();
+      await lose(await ask());
+      expect(address()).toBe(ABOUT);
+      await tell([answered(1, 'Мана.', { question: 'Какво е това?', entry: 'tomato-blight' })]);
+      await pass(0);
+      expect(address()).toBe(ORDINARY);
+    });
+
+    it('keeps the entry for the next try when the conversation has it not', async () => {
+      await openAbout();
+      await lose(await ask());
+      await tell([]);
+      expect(refusals()).toEqual([NOT_SENT]);
+      expect((await ask()).request.body).toEqual({
+        question: 'Какво е това?',
+        entry: 'tomato-blight',
+      });
+    });
+
+    // The links between the words of a question and its answer, each with where it leads.
+    const links = (): (string | null)[][] =>
+      rows().map((row) =>
+        [...row.querySelectorAll('a')].flatMap((link) => [plain(link), link.getAttribute('href')]),
+      );
+    const TO_JUNE = ['Записът от 28 юни', '/journal?day=2027-04-12&bed=crate-1&year=2027'];
+
+    it('has a link to the year of its entry in the conversation, and one about none has not', async () => {
+      const about = { entry: 'tomato-blight' };
+      await openAbout(withEntry(), [answered(1, 'Мана.', about), answered(2), asked(3, about)]);
+      expect(links()).toEqual([TO_JUNE, [], TO_JUNE]);
+      const [words, link] = [rows()[0]!.querySelector('h2')!, rows()[0]!.querySelector('a')!];
+      expect(words.nextElementSibling!.contains(link)).toBe(true);
+    });
+
+    it('has the link also for a visitor who may not ask', async () => {
+      await openEmpty({ url: ORDINARY, garden: withEntry() });
+      await tell([answered(1, 'Мана.', { entry: 'tomato-blight' })], false);
+      expect(links()).toEqual([TO_JUNE]);
+    });
+
+    it('has a link to another year with that year in its words', async () => {
+      await openAbout(withEntry({ day: '2026-06-28' }), [
+        answered(1, 'Мана.', { entry: 'tomato-blight' }),
+      ]);
+      expect(links()).toEqual([
+        ['Записът от 28 юни 2026', '/journal?day=2027-04-12&bed=crate-1&year=2026'],
+      ]);
+    });
+
+    it('has no link when the garden has the entry no more', async () => {
+      await openAbout(withEntry(), [answered(1, 'Мана.', { entry: 'gone' })]);
+      expect(links()).toEqual([[]]);
+    });
+
+    it('is sent with the same entry by „Попитай пак“, which leaves the one above the field', async () => {
+      const failed = asked(1, { state: 'failed', entry: 'pepper-picking' });
+      await openAbout(withEntry(), [failed]);
+      await press('Попитай пак');
+      const request = sending();
+      expect(request.request.body).toEqual({ question: 'Въпрос 1', entry: 'pepper-picking' });
+      request.flush(asked(2, { question: 'Въпрос 1', entry: 'pepper-picking' }));
+      await pass(0);
+      expect(above()).toEqual(OF_JUNE);
+      expect(address()).toBe(ABOUT);
+    });
+
+    it('is sent without an entry by „Попитай пак“ when it had none, whatever stands above the field', async () => {
+      await openAbout(withEntry(), [asked(1, { state: 'failed' })]);
+      await press('Попитай пак');
+      expect(sending().request.body).toEqual({ question: 'Въпрос 1' });
+    });
+
+    it('has its field in view: the page goes to its end once the garden is there too', async () => {
+      await openEmpty({ url: ABOUT, isAnswered: false });
+      await tell([answered(1)]);
+      expect(moves).toEqual([]);
+      answerGarden(true, 1, withEntry());
+      await pass(0);
+      expect(moves).toHaveLength(1);
+      await tell([answered(1)]);
+      expect(moves).toHaveLength(1);
+    });
+  });
+
   describe('the changes of a question', () => {
     const undoing = (number: number): TestRequest =>
       http.expectOne({ method: 'POST', url: `/api/changes/${number}/undo` });
@@ -958,6 +1203,16 @@ describe('ChatPage', () => {
   });
 
   describe('its place', () => {
+    it('does not wait for the garden when the address has no entry', async () => {
+      await openEmpty({ isAnswered: false });
+      await tell([answered(1)]);
+      expect(moves).toHaveLength(1);
+      answerGarden(true);
+      await pass(0);
+      await tell([answered(1)]);
+      expect(moves).toHaveLength(1);
+    });
+
     it('is the end of the conversation when it opens and when the owner asks', async () => {
       await openEmpty();
       expect(moves).toEqual([]);

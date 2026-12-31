@@ -17,7 +17,7 @@ import {
   type WritableSignal,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isDay } from '../../../shared/day.ts';
 import type { Garden, JournalEntry } from '../../../shared/garden.ts';
 import { journalYears, MOST_PHOTOS, newestFirst } from '../../../shared/journal.ts';
@@ -109,7 +109,7 @@ export class Shown {
 // too.
 @Component({
   selector: 'app-journal-page',
-  imports: [NgTemplateOutlet, Shown, SiteNav],
+  imports: [NgTemplateOutlet, RouterLink, Shown, SiteNav],
   providers: [JournalData],
   templateUrl: './journal-page.html',
   styleUrls: ['../notes/markdown.css', './journal-page.css'],
@@ -282,8 +282,13 @@ export class JournalPage {
   }
 
   protected canSave(form: EntryForm): boolean {
-    const isWhole = form.fields().text.trim() !== '' && isDay(this.dayOf(form));
+    const isWhole = hasWords(form) && isDay(this.dayOf(form));
     return isWhole && !this.isBusy() && !form.isOpening();
+  }
+
+  // Whoever has chosen a photo may think that it is enough.
+  protected lacksWords(form: EntryForm): boolean {
+    return form.photos().length > 0 && !hasWords(form);
   }
 
   protected save(form: EntryForm, event: Event): void {
@@ -430,7 +435,9 @@ export class JournalPage {
 const plantValue = (crop: string | null, variety: string | null): string =>
   variety !== null ? `variety/${variety}` : crop !== null ? `crop/${crop}` : '';
 
-const photoAddress = (name: string): string => `/api/photos/${name}`;
+const hasWords = ({ fields }: EntryForm): boolean => fields().text.trim() !== '';
+
+export const photoAddress = (name: string): string => `/api/photos/${name}`;
 
 // The „Махни“ of the photo in this place, or of the last one. Undefined when there is no photo.
 function removalIn(within: HTMLElement, index: number): HTMLElement | undefined {
