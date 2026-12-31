@@ -1052,6 +1052,7 @@ describe('ChatPage', () => {
       '/calendar?day=2027-04-12&bed=crate-1',
       '/crops?day=2027-04-12&bed=crate-1',
       '/notes?day=2027-04-12&bed=crate-1',
+      '/journal?day=2027-04-12&bed=crate-1',
       '/chat?day=2027-04-12&bed=crate-1',
     ]);
   });

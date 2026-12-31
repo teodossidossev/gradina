@@ -46,6 +46,16 @@ export function partsOf(text: string, baseAddress: string): Part[] {
     .filter(({ title, html }, _, all) => title !== null || html !== '' || all.length === 1);
 }
 
+// The HTML of a part with its headings one level lower, and none above the level `highest`, for a page
+// on which the text stands below headings of its own. `partsOf` writes no other `<` than those of its
+// tags, so a text cannot be taken for a heading.
+export function lowered(html: string, highest: number): string {
+  return html.replace(/(<\/?h)([2-6])>/g, (_, tag: string, level: string) => {
+    const below = Math.min(Math.max(Number(level) + 1, highest), LAST_LEVEL);
+    return `${tag}${below}>`;
+  });
+}
+
 class NoteRenderer extends Renderer {
   constructor(
     private readonly baseAddress: string,
