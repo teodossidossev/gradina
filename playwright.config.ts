@@ -27,7 +27,9 @@ export default defineConfig({
   },
   webServer: {
     command: 'node server/cli.ts import samples/garden.json && node server/main.ts',
-    env: { GRADINA_PORT: String(port), GRADINA_DATA: data },
+    // Without a place the server asks nobody for the weather. The one of whoever runs the tests would
+    // come through otherwise, because Playwright adds these to its own environment.
+    env: { GRADINA_PORT: String(port), GRADINA_DATA: data, GRADINA_PLACE: '' },
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
   },

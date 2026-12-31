@@ -1,12 +1,17 @@
 import { Location } from '@angular/common';
 import { provideHttpClient } from '@angular/common/http';
-import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+  type TestRequest,
+} from '@angular/common/http/testing';
 import { provideLocationMocks, type SpyLocation } from '@angular/common/testing';
 import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import type { Chore, Garden } from '../../../shared/garden.ts';
+import type { ForecastDay } from '../../../shared/weather.ts';
 import type { Tick } from '../../../shared/works.ts';
 import sample from '../../../samples/garden.json';
 import { EVENT_SOURCE } from '../garden/garden-data';
@@ -32,11 +37,26 @@ const gardenOf = (...chores: [title: string, from: string, to?: string][]): Gard
 });
 const tickOf = (work: string): Tick => ({ work, day: '2027-04-13', who: 'Гост' });
 
+// The week of 28 June with some weather. The first of these days is a Monday.
+const WEEK: ForecastDay[] = [
+  ['2027-06-28', 17.4, 31.2, 0],
+  ['2027-06-29', 16.5, 28.6, 2.4],
+  ['2027-06-30', 12, 19.9, 11.5],
+  ['2027-07-01', 9.8, 21, 0.4],
+  ['2027-07-02', 11.1, 24.3, 0],
+  ['2027-07-03', 13.7, 27, 0],
+  ['2027-07-04', 15.2, 29.5, 0.5],
+].map(
+  ([day, minC, maxC, rainMm]) => ({ day, minC, maxC, rainMm, code: 0, gustKmh: 20 }) as ForecastDay,
+);
+
 @Component({ selector: 'app-map-page', template: 'Карта' })
 class MapPage {}
 
 describe('CalendarPage', () => {
   let http: HttpTestingController;
+  // The one question for the forecast that every opened page asks.
+  let weather: TestRequest;
   let line: EventTarget;
   let harness: RouterTestingHarness;
   let page: HTMLElement;
@@ -76,13 +96,20 @@ describe('CalendarPage', () => {
     http = TestBed.inject(HttpTestingController);
     harness = await RouterTestingHarness.create(url);
     page = harness.routeNativeElement as HTMLElement;
+    weather = http.expectOne('/api/weather');
   }
 
   async function open(
     url: string,
-    { today, body = garden, ticks }: { today?: string; body?: Garden; ticks?: Tick[] } = {},
+    {
+      today,
+      body = garden,
+      ticks,
+      forecast = [],
+    }: { today?: string; body?: Garden; ticks?: Tick[]; forecast?: ForecastDay[] } = {},
   ): Promise<void> {
     await openEmpty(url, today);
+    weather.flush({ days: forecast });
     await answer(body, ticks);
   }
 
@@ -147,6 +174,130 @@ describe('CalendarPage', () => {
     resize(120);
     await pass(0);
     expect(page.style.getPropertyValue('--top-height')).toBe('120px');
+  });
+
+  describe('„Времето“', () => {
+    const today = '2027-06-28';
+    const body = gardenOf(['Окопай', '2027-06-20'], ['Полей', '2027-06-30']);
+
+    // What is seen of it, row by row. The heads of the columns say the whole day besides.
+    const rows = (): string[][] =>
+      [...page.querySelectorAll('.weather tr')].map((row) =>
+        textsOf(':is(th, td) > [aria-hidden], :is(th, td):not(:has([aria-hidden]))', row),
+      );
+    const column = (index: number): (string | undefined)[] => rows().map((row) => row[index]);
+    const heard = (): string[] => textsOf('.weather thead .visually-hidden');
+
+    it('says for each of seven days how cold and warm it gets and how much it rains', async () => {
+      await open('/calendar', { today, body, forecast: WEEK });
+      expect(rows()).toEqual([
+        ['', 'Днес', 'вт 29', 'ср 30', 'чт 1', 'пт 2', 'сб 3', 'нд 4'],
+        ['Мин.', '17°', '17°', '12°', '10°', '11°', '14°', '15°'],
+        ['Макс.', '31°', '29°', '20°', '21°', '24°', '27°', '30°'],
+        ['Дъжд, мм', '0', '2', '12', '0', '0', '0', '1'],
+      ]);
+    });
+
+    it('is heard with whole days', async () => {
+      await open('/calendar', { today, body, forecast: WEEK });
+      expect(heard()).toEqual([
+        'Днес, понеделник, 28 юни',
+        'вторник, 29 юни',
+        'сряда, 30 юни',
+        'четвъртък, 1 юли',
+        'петък, 2 юли',
+        'събота, 3 юли',
+        'неделя, 4 юли',
+      ]);
+    });
+
+    it('stands above everything else and says whose the data are', async () => {
+      await open('/calendar', { today, body, forecast: WEEK });
+      expect(outline().slice(0, 4)).toEqual(['Времето', 'Закъсняло', 'Окопай', 'Юни']);
+      const source = page.querySelector('.weather a')!;
+      expect(plain(source)).toBe('Данни за времето: Open-Meteo.com');
+      expect(source.getAttribute('href')).toBe('https://open-meteo.com/');
+    });
+
+    it('has a real minus below zero, and none at zero', async () => {
+      const [first, second] = WEEK;
+      const forecast = [
+        { ...first!, minC: -2.7 },
+        { ...second!, minC: -0.3 },
+      ];
+      await open('/calendar', { today, body, forecast });
+      // By its number, because in the text it looks like a hyphen.
+      expect(rows()[1]).toEqual(['Мин.', `${String.fromCodePoint(0x2212)}3°`, '0°']);
+    });
+
+    it('begins with today whatever day the reader has chosen', async () => {
+      await open('/calendar?day=2027-08-24', { today, body, forecast: WEEK });
+      expect(column(1)).toEqual(['Днес', '17°', '31°', '0']);
+      await press('Седмица ›');
+      expect(column(1)).toEqual(['Днес', '17°', '31°', '0']);
+    });
+
+    it('leaves out the days before today', async () => {
+      await open('/calendar', { today: '2027-07-03', body, forecast: WEEK });
+      expect(rows()[0]).toEqual(['', 'Днес', 'нд 4']);
+    });
+
+    it('does not call its first day today when it is a later one', async () => {
+      await open('/calendar', { today: '2027-06-27', body, forecast: WEEK });
+      expect(column(1)[0]).toBe('пн 28');
+      expect(heard()[0]).toBe('понеделник, 28 юни');
+    });
+
+    it('comes after the garden, which does not wait for it', async () => {
+      await openEmpty('/calendar', today);
+      await answer(body);
+      expect(textsOf('h2')).toEqual([
+        'Закъсняло',
+        'Юни',
+        'Юли',
+        'Август',
+        'Септември',
+        'Октомври',
+        'Ноември',
+        'Декември',
+      ]);
+      weather.flush({ days: WEEK });
+      await pass(0);
+      expect(textsOf('h2').slice(0, 2)).toEqual(['Времето', 'Закъсняло']);
+    });
+
+    describe('is not there, and the works are,', () => {
+      const isWithout = (): void => {
+        expect(page.textContent).not.toContain('времето');
+        expect(outline().slice(0, 2)).toEqual(['Закъсняло', 'Окопай']);
+        expect(textsOf('.content [role="status"]')).toEqual(['']);
+      };
+
+      it('with an empty list', async () => {
+        await open('/calendar', { today, body, forecast: [] });
+        isWithout();
+      });
+
+      it('when all its days are over', async () => {
+        await open('/calendar', { today: '2027-07-05', body, forecast: WEEK });
+        expect(textsOf('h2')).not.toContain('Времето');
+        expect(textsOf('.late label')).toEqual(['Окопай', 'Полей']);
+      });
+
+      it('after an answer of the server that says it failed', async () => {
+        await openEmpty('/calendar', today);
+        weather.flush(null, { status: 500, statusText: 'No' });
+        await answer(body);
+        isWithout();
+      });
+
+      it('when no answer comes through', async () => {
+        await openEmpty('/calendar', today);
+        weather.error(new ProgressEvent('error'));
+        await answer(body);
+        isWithout();
+      });
+    });
   });
 
   describe('the weeks', () => {
@@ -545,6 +696,7 @@ describe('CalendarPage', () => {
         await harness.navigateByUrl('/');
         await harness.navigateByUrl('/calendar');
         page = harness.routeNativeElement as HTMLElement;
+        http.expectOne('/api/weather');
         await pass(0);
         expect(lineOf()).toEqual(['4 работи без отметка Покажи']);
         expect(late()).toEqual([]);

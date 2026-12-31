@@ -41,6 +41,38 @@ h2 {
   padding: var(--space-4);
 }
 
+/* Low, so that the week of today stays in view below it. */
+.weather .card {
+  padding-block: var(--space-3);
+}
+
+/* The names of its rows are as wide as the days of the works below, and the seven days are equal. */
+table {
+  width: 100%;
+  margin-bottom: var(--space-1);
+  border-spacing: 0;
+  table-layout: fixed;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+}
+
+thead td {
+  width: var(--when-width-wide);
+}
+
+th {
+  /* The whole day, which only a screen reader says, stays in its column. */
+  position: relative;
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+tbody th {
+  font-weight: 400;
+  text-align: start;
+}
+
 .late .card {
   padding-top: var(--space-1);
 }
@@ -109,5 +141,27 @@ app-work-list {
   h2 {
     position: static;
     padding-top: 0;
+  }
+}
+
+/* On a phone seven days have room only with small and narrow letters, in a card with less space at its
+   sides, and when each takes just what it needs. */
+@media (max-width: 699.98px) {
+  .weather .card {
+    padding-inline: var(--space-3);
+  }
+
+  table {
+    table-layout: auto;
+    font-family: var(--font-condensed);
+    font-size: var(--small-size);
+  }
+
+  table :is(th, td) {
+    padding-inline: 0;
+  }
+
+  thead td {
+    width: auto;
   }
 }

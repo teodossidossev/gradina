@@ -1,20 +1,11 @@
 import { z } from 'zod';
 import { daysBetween, type Day } from '../shared/day.ts';
 import { day } from '../shared/garden.ts';
+import type { ForecastDay } from '../shared/weather.ts';
 import type { Coordinates } from './settings.ts';
 
-export interface ForecastDay {
-  day: Day;
-  // The lowest and the highest temperature, in °C.
-  minC: number;
-  maxC: number;
-  // Rain and melted snow together, in millimetres.
-  rainMm: number;
-  // What the sky does, as a WMO code: 0 is clear, 61 is light rain.
-  code: number;
-  // The strongest gust of wind, in km/h.
-  gustKmh: number;
-}
+// Handed on, for whoever gives the forecast further.
+export type { ForecastDay };
 
 export interface WeatherOptions {
   // Without a place nobody is asked, and there are no days.

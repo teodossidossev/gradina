@@ -8,7 +8,9 @@ import {
   type Locator,
   type Page,
 } from '@playwright/test';
+import { addDays, type Day } from '../shared/day.ts';
 import type { Garden } from '../shared/garden.ts';
+import type { ForecastDay } from '../shared/weather.ts';
 import type { Tick } from '../shared/works.ts';
 
 const garden = JSON.parse(
@@ -19,11 +21,28 @@ const answer = {
   json: { garden, version: 1, visitor: { name: 'Гост', owner: false }, ticks: [] },
 };
 
-// The garden with no ticks, whatever stands on the server that all tests share.
+const serveForecast = (page: Page, days: ForecastDay[]): Promise<unknown> =>
+  page.route('**/api/weather', (route) => route.fulfill({ json: { days } }));
+
+// The garden with no ticks and no forecast, whatever stands on the server that all tests share.
 const serve = async (page: Page): Promise<void> => {
   await page.route('**/api/garden', (route) => route.fulfill(answer));
   await page.route('**/api/events', (route) => route.fulfill({ status: 204 }));
+  await serveForecast(page, []);
 };
+
+// Seven days with the widest numbers that a garden can meet.
+const forecastFrom = (first: Day): ForecastDay[] =>
+  Array.from({ length: 7 }, (_, index) => ({
+    day: addDays(first, index),
+    minC: -22.7,
+    maxC: -11.2,
+    rainMm: 128,
+    code: 0,
+    gustKmh: 20,
+  }));
+
+const weather = (page: Page): Locator => page.getByRole('table', { name: 'Времето' });
 
 const strip = (page: Page): Locator => page.getByRole('slider', { name: 'Ден от годината' });
 
@@ -224,6 +243,18 @@ for (const [width, height] of [
       await context.close();
     });
 
+    test('leave the week of today in view, also below the weather', async ({ browser }) => {
+      const { context, page } = await openWindow(browser, width, height);
+      await serveForecast(page, forecastFrom('2027-06-28'));
+      await page.goto('/calendar');
+      await expect(weather(page)).toBeInViewport({ ratio: 1 });
+      await expect(late(page)).toContainText('21 работи без отметка');
+      await page.evaluate(() => document.fonts.ready);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      await expect(thisWeek(page)).toBeInViewport({ ratio: 1 });
+      await context.close();
+    });
+
     test('open below the button, are counted while they are ticked, and close', async ({
       browser,
     }) => {
@@ -279,6 +310,40 @@ for (const [width, height] of [
     });
   });
 }
+
+test('at 360 px the days of the weather stand apart, and nothing scrolls sideways', async ({
+  browser,
+}) => {
+  const { context, page } = await openWindow(browser, 360);
+  // The days of this week have two digits each, so its heads are the widest.
+  await page.clock.setFixedTime(new Date('2027-06-20T12:00:00'));
+  await serveForecast(page, forecastFrom('2027-06-20'));
+  await page.goto('/calendar');
+  const heads = weather(page).getByRole('columnheader');
+  await expect(heads).toHaveCount(7);
+  await expect(page.locator('app-work-list input').first()).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  expect(await sidewaysOf(page)).toBe(0);
+
+  const seen = await heads.locator('[aria-hidden]').evaluateAll((all) =>
+    all.map((one) => {
+      const { left, right } = one.getBoundingClientRect();
+      return { left, right };
+    }),
+  );
+  const gaps = seen.slice(1).map(({ left }, index) => left - seen[index]!.right);
+  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(4);
+  // A table that is a little too wide goes into the padding of its card, which scrolls nothing.
+  const left = await weather(page).evaluate((table) => {
+    const card = table.parentElement!;
+    const { paddingLeft, paddingRight } = getComputedStyle(card);
+    return (
+      card.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - table.clientWidth
+    );
+  });
+  expect(left).toBeGreaterThanOrEqual(0);
+  await context.close();
+});
 
 // The widths between are those at which the rows change how they stand.
 for (const width of [1440, 1024, 768, 700, 390, 360]) {
