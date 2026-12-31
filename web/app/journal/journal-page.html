@@ -51,6 +51,10 @@
         @if (newEntry().isRefused()) {
           <ng-container [ngTemplateOutlet]="notSaved" />
         }
+        <ng-container
+          [ngTemplateOutlet]="wantsWords"
+          [ngTemplateOutletContext]="{ form: newEntry() }"
+        />
       </div>
     </form>
   }
@@ -83,6 +87,7 @@
             @if (form.isRefused()) {
               <ng-container [ngTemplateOutlet]="notSaved" />
             }
+            <ng-container [ngTemplateOutlet]="wantsWords" [ngTemplateOutletContext]="{ form }" />
           </div>
         </form>
       } @else {
@@ -130,6 +135,15 @@
               >
                 Поправи
               </button>
+              @if (entry.photos.length > 0) {
+                <a
+                  class="link"
+                  routerLink="/chat"
+                  [queryParams]="{ day: position().day, bed: position().bed, entry: entry.id }"
+                  [attr.aria-label]="'Попитай помощника за записа от ' + entry.title"
+                  >Попитай помощника</a
+                >
+              }
               <button
                 type="button"
                 [attr.aria-label]="'Махни записа от ' + entry.title"
@@ -168,6 +182,15 @@
 
 <ng-template #notSaved>
   <p class="refused" role="alert">Не се записа. Опитай пак.</p>
+</ng-template>
+
+<!-- The element is always there, because a screen reader tells only what changes inside it. -->
+<ng-template #wantsWords let-form="form">
+  <span aria-live="polite">
+    @if (lacksWords(form)) {
+      Напиши и няколко думи.
+    }
+  </span>
 </ng-template>
 
 <ng-template #fields let-form="form">

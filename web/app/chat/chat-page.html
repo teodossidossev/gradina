@@ -14,6 +14,13 @@
       tabindex="-1"
     >
       <h2 [id]="'question-' + exchange.number">{{ exchange.question }}</h2>
+      @if (exchange.entryLink; as link) {
+        <p class="entry-link">
+          <a class="link" routerLink="/journal" [queryParams]="link.at">
+            Записът от {{ link.day }}
+          </a>
+        </p>
+      }
       <time class="soft" [attr.datetime]="exchange.at">{{ exchange.asked }}</time>
       @if (exchange.newConversation) {
         <p class="soft">Помощникът започна нов разговор и не помни казаното дотук.</p>
@@ -22,7 +29,11 @@
         <p class="soft with-button">
           {{ exchange.words }}
           @if (exchange.isRepeatable && canAsk()) {
-            <button type="button" [disabled]="isBusy()" (click)="askAgain(exchange.question)">
+            <button
+              type="button"
+              [disabled]="isBusy()"
+              (click)="askAgain(exchange.question, exchange.entryId)"
+            >
               Попитай пак
             </button>
           }
@@ -94,8 +105,29 @@
 
     @if (canAsk()) {
       <form (submit)="send($event)">
+        @if (about(); as about) {
+          <div class="about" role="group" aria-labelledby="about-entry">
+            <p id="about-entry" aria-live="polite">{{ about.words }}</p>
+            @if (about.photos.length > 0) {
+              <ul class="photos">
+                @for (address of about.photos; track $index) {
+                  <li>
+                    <img [src]="address" [alt]="'Снимка ' + ($index + 1) + ' от ' + about.day" />
+                  </li>
+                }
+              </ul>
+            }
+            <div class="with-button">
+              @if (about.isFailed) {
+                <button type="button" (click)="readEntryAgain()">Опитай пак</button>
+              }
+              <button type="button" (click)="leaveEntry(field)">Без записа</button>
+            </div>
+          </div>
+        }
         <label for="question">Твоят въпрос</label>
         <textarea
+          #field
           id="question"
           rows="3"
           enterkeyhint="send"
@@ -106,7 +138,7 @@
         ></textarea>
         <!-- The words stand beside the button, because below it they would be out of view. -->
         <div class="send">
-          <button type="submit" [disabled]="isBusy() || problem() !== null">Попитай</button>
+          <button type="submit" [disabled]="!canSend()">Попитай</button>
           @if (problem() === 'too_long') {
             <p id="too-long" class="refused" role="alert">
               Въпросът може да има най-много {{ longest }} знака.

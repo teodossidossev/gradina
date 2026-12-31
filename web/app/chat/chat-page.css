@@ -43,6 +43,11 @@ app-chat-page p {
   margin: 0 0 var(--space-3);
 }
 
+/* The way to the entry that a question is about, between its words and its time. */
+app-chat-page .entry-link {
+  margin-bottom: 0;
+}
+
 /* The button stands beside the words, or below them where there is no room. */
 app-chat-page .with-button {
   display: flex;
@@ -91,6 +96,40 @@ app-chat-page form {
   display: grid;
   justify-items: start;
   gap: var(--space-2);
+}
+
+/* The entry that the next question is about. */
+app-chat-page .about {
+  display: grid;
+  justify-items: start;
+  justify-self: stretch;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+app-chat-page .about p {
+  margin: 0;
+}
+
+/* All 6 that there may be in one row, also on a phone: twice as large as a button where there is room. */
+app-chat-page .photos {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, calc(2 * var(--control-height))));
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Squares, whatever the shape of the photo is. The ground shows while it is still coming. */
+app-chat-page .photos img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--corner);
+  background: var(--line);
+  object-fit: cover;
 }
 
 app-chat-page .send {

@@ -741,6 +741,71 @@ describe('JournalPage', () => {
       });
     });
 
+    describe('a form with a photo and without words', () => {
+      const NO_WORDS = 'Напиши и няколко думи.';
+      const told = (within: Element): string[] =>
+        textsOf('.actions [aria-live]', within).filter((words) => words !== '');
+
+      it('says that it wants words, and with the first one no more', async () => {
+        await openAsOwner();
+        expect(told(newForm())).toEqual([]);
+        await choosePhotos(['leaf']);
+        expect(told(newForm())).toEqual([NO_WORDS]);
+        await write(WORDS, ' \n');
+        expect(told(newForm())).toEqual([NO_WORDS]);
+        await write(WORDS, 'П');
+        expect(told(newForm())).toEqual([]);
+        expect(buttonIn(newForm(), 'Запиши').disabled).toBe(false);
+      });
+
+      it('says so no more when the photo is taken away', async () => {
+        await openAsOwner();
+        await choosePhotos(['leaf']);
+        await pressRemoval(0);
+        expect(told(newForm())).toEqual([]);
+      });
+
+      it('says so also in a correction whose words are deleted', async () => {
+        await openAsOwner('/journal', having({ photos: [kept('a')] }));
+        await press(entryAt(1), 'Поправи');
+        expect(told(entryAt(1))).toEqual([]);
+        await write(WORDS, '', entryAt(1));
+        expect(told(entryAt(1))).toEqual([NO_WORDS]);
+        expect(told(newForm())).toEqual([]);
+      });
+    });
+
+    describe('„Попитай помощника“', () => {
+      const waysToChat = (): HTMLAnchorElement[] => [
+        ...page.querySelectorAll<HTMLAnchorElement>('.entry a[href^="/chat"]'),
+      ];
+
+      it('stands at an entry with a photo and leads to the chat about it', async () => {
+        const blightWithPhoto = having({ day: '2027-06-28', photos: [kept('a')] });
+        await openAsOwner('/journal?day=2026-05-02&bed=crate-1&year=2027', blightWithPhoto);
+        expect(entries().map((entry) => textsOf('.actions a', entry))).toEqual([
+          [],
+          ['Попитай помощника'],
+        ]);
+        const [way] = waysToChat();
+        expect(way!.getAttribute('aria-label')!.replaceAll(NBSP, ' ')).toBe(
+          'Попитай помощника за записа от 28 юни',
+        );
+        expect(way!.getAttribute('href')).toBe(
+          '/chat?day=2026-05-02&bed=crate-1&entry=tomato-blight',
+        );
+      });
+
+      it('goes with the entry when that is removed', async () => {
+        const body = having({ photos: [kept('a')] });
+        await openAsOwner('/journal', body);
+        await press(entryAt(1), 'Махни');
+        await finish(expectWrite('DELETE', BLIGHT), { number: 2 }, { ...body, journal: [picking] });
+        expect(plain(entryAt(1))).toContain('Записът от 15 юни е махнат.');
+        expect(waysToChat()).toEqual([]);
+      });
+    });
+
     describe('a new entry', () => {
       it('has everything that was written, and no button can be pressed until the garden is read', async () => {
         await openAsOwner('/journal?bed=crate-1');
@@ -1564,10 +1629,11 @@ describe('JournalPage', () => {
       });
     });
 
-    it('nobody else has a field or a button', async () => {
-      await open('/journal?bed=crate-1');
+    it('nobody else has a field, a button or the way to the assistant', async () => {
+      await open('/journal?bed=crate-1', having({ photos: [kept('a')] }));
       expect(textsOf('.words')).toEqual([picking.text, blight.text]);
       expect(page.querySelectorAll('form, input, textarea, select, button')).toHaveLength(0);
+      expect(page.querySelectorAll('.entry a[href^="/chat"]')).toHaveLength(0);
     });
   });
 
