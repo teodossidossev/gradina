@@ -10,8 +10,10 @@ import {
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, test, type TestContext } from 'node:test';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { Garden } from '../shared/garden.ts';
+import type { Tick } from '../shared/works.ts';
 import { nightlyCopies, type Copies } from './copies.ts';
 import { siteServer } from './http.ts';
 import { openStore, type Store } from './store.ts';
@@ -102,11 +104,27 @@ async function ask(...args: Parameters<typeof open>): Promise<Answer> {
   const response = await open(...args);
   const chunks: Buffer[] = await response.toArray();
   const { statusCode: status, headers } = response;
-  return { status, headers, body: JSON.parse(Buffer.concat(chunks).toString()) };
+  const text = Buffer.concat(chunks).toString();
+  return { status, headers, body: status === 204 ? text : JSON.parse(text) };
 }
 
 const undo = (number: number | string, headers: OutgoingHttpHeaders = {}, body = '{}') =>
   ask('POST', `/api/changes/${number}/undo`, { ...JSON_BODY, ...headers }, body);
+
+const pathOf = (work: string) => `/api/ticks/${encodeURIComponent(work)}`;
+
+const tick = (work: string, body: unknown, headers: OutgoingHttpHeaders = {}) =>
+  ask('PUT', pathOf(work), { ...JSON_BODY, ...headers }, JSON.stringify(body));
+
+const untick = (work: string, headers: OutgoingHttpHeaders = {}) =>
+  ask('DELETE', pathOf(work), headers);
+
+const ticks = async () => ((await ask('GET', '/api/garden')).body as { ticks: Tick[] }).ticks;
+
+// A tick of a later day than today is refused, so the days of a test need a today of their own. The
+// end of the test gives the clock back.
+const fixToday = (context: TestContext) =>
+  context.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-04-14T12:00:00Z') });
 
 const eventOf = (version: number) => `event: change\ndata: {"version":${version}}`;
 
@@ -138,6 +156,7 @@ test('the garden is served as it was imported, with its version and the visitor'
   assert.deepEqual(body, {
     garden: SAMPLE,
     version: 1,
+    ticks: [],
     visitor: { name: 'този компютър', owner: true },
   });
   const guest = (await ask('GET', '/api/garden', GUEST)).body as { visitor: unknown };
@@ -250,9 +269,147 @@ test('an address or a method that the API does not have is not found', async () 
     ['POST', '/api/garden'],
     ['DELETE', '/api/changes'],
     ['GET', '/api/changes/1/undo'],
+    ['GET', '/api/ticks/thyme%3Aplant'],
+    ['POST', '/api/ticks/thyme%3Aplant'],
+    ['DELETE', '/api/ticks'],
   ] as const) {
     assert.deepEqual(await statusAndError(ask(method, path)), [404, 'not_found'], path);
   }
+});
+
+test('a visitor who is no owner ticks and takes a tick away, but does not change the garden', async (t) => {
+  fixToday(t);
+  importSample();
+  const page = { ...GUEST, origin: `https://${TAILNET}` };
+  const { status, headers, body } = await tick('thyme:plant', { day: '2026-04-12' }, page);
+  assert.equal(status, 200);
+  assert.equal(headers['cache-control'], 'no-store');
+  assert.deepEqual(body, { work: 'thyme:plant', day: '2026-04-12', who: 'Име' });
+  await tick('hail-net', { day: '2026-04-11' });
+  assert.deepEqual(await ticks(), [
+    { work: 'hail-net', day: '2026-04-11', who: 'този компютър' },
+    { work: 'thyme:plant', day: '2026-04-12', who: 'Име' },
+  ]);
+
+  assert.deepEqual(await statusAndError(undo(1, page)), [403, 'forbidden']);
+  assert.equal(store.read().version, 1);
+
+  const removed = await untick('thyme:plant', page);
+  assert.deepEqual([removed.status, removed.body], [204, '']);
+  assert.equal((await ticks()).length, 1);
+  assert.equal((await untick('thyme:plant', page)).status, 204);
+});
+
+test('a tick of a visitor without a display name tells nobody the login', async (t) => {
+  fixToday(t);
+  importSample();
+  const login = 'guest@example.com';
+  const unnamed = { host: TAILNET, 'tailscale-user-login': login };
+  const done = { work: 'thyme:plant', day: '2026-04-12', who: 'без име' };
+  assert.deepEqual((await tick('thyme:plant', { day: '2026-04-12' }, unnamed)).body, done);
+  assert.deepEqual(await ticks(), [done]);
+  const { body } = await ask('GET', '/api/garden', OWNER);
+  assert.equal(JSON.stringify(body).includes(login), false);
+});
+
+test('a later tick of the same work takes the place of the earlier', async (t) => {
+  fixToday(t);
+  importSample();
+  await tick('thyme:plant', { day: '2026-04-12' }, OWNER);
+  await tick('thyme:plant', { day: '2026-04-10' });
+  assert.deepEqual(await ticks(), [
+    { work: 'thyme:plant', day: '2026-04-10', who: 'този компютър' },
+  ]);
+});
+
+test('a tick needs the own page, a known host and a name, and its body has to be JSON', async () => {
+  importSample();
+  store.tick('hail-net', '2026-04-11', WHO);
+  const foreign: [string, OutgoingHttpHeaders][] = [
+    ['a foreign origin', { ...GUEST, origin: 'https://evil.example' }],
+    ['a foreign origin for an owner', { ...OWNER, origin: 'https://evil.example' }],
+    ['a foreign origin on this computer', { origin: 'http://localhost:4000' }],
+    ['no login under a name of the settings', { host: TAILNET }],
+    ['a proxy without a login', { 'x-forwarded-for': '192.0.2.1' }],
+    ['a foreign host', { ...GUEST, host: 'evil.example' }],
+  ];
+  for (const [name, headers] of foreign) {
+    const refusal = [403, 'forbidden'];
+    assert.deepEqual(await statusAndError(tick('thyme:plant', {}, headers)), refusal, name);
+    assert.deepEqual(await statusAndError(untick('hail-net', headers)), refusal, name);
+  }
+  const form = { ...GUEST, 'content-type': 'text/plain' };
+  assert.deepEqual(await statusAndError(tick('thyme:plant', {}, form)), [403, 'forbidden']);
+  assert.deepEqual(
+    (await ticks()).map(({ work }) => work),
+    ['hail-net'],
+  );
+});
+
+test('a work that the garden does not have is not found, and neither is one without a garden', async () => {
+  const notFound = async (path: string) => {
+    for (const answer of [ask('PUT', path, JSON_BODY, '{}'), ask('DELETE', path)]) {
+      assert.deepEqual(await statusAndError(answer), [404, 'not_found'], path);
+    }
+  };
+  await notFound(pathOf('thyme:plant'));
+  importSample();
+  await notFound(pathOf('thyme'));
+  await notFound(pathOf('thyme/plant'));
+  await notFound('/api/ticks/thyme/plant');
+  await notFound('/api/ticks/');
+  // These cannot be decoded.
+  await notFound('/api/ticks/%');
+  await notFound('/api/ticks/thyme%3aplant%ff');
+  assert.equal((await ask('PUT', '/api/ticks/thyme%3aplant', JSON_BODY, '{}')).status, 200);
+
+  const by = { who: WHO, via: 'mcp', summary: 'Без мащерка.' } as const;
+  other.change([{ do: 'remove', list: 'plantings', id: 'thyme' }], by);
+  await notFound(pathOf('thyme:plant'));
+  assert.deepEqual(await ticks(), []);
+});
+
+test('a tick with a body of another form is refused', async () => {
+  importSample();
+  for (const body of [
+    '',
+    '{"day":',
+    'null',
+    '[]',
+    '"2026-04-12"',
+    '{"day":null}',
+    '{"day":20260412}',
+    '{"day":""}',
+    '{"day":"2026-02-29"}',
+    '{"day":"2026-04-12T08:00"}',
+    '{"day":"2026-04-12","who":"Друг"}',
+  ]) {
+    const answer = ask('PUT', pathOf('thyme:plant'), JSON_BODY, body);
+    assert.deepEqual(await statusAndError(answer), [400, 'bad_request'], body);
+  }
+  const large = tick('thyme:plant', { day: 'x'.repeat(2_000_000) });
+  assert.deepEqual(await statusAndError(large), [413, 'too_large']);
+  assert.deepEqual(await ticks(), []);
+});
+
+test('a tick without a day is of today where the server stands, and none is of a later day', async (t) => {
+  const { TZ } = process.env;
+  t.after(() => {
+    if (TZ === undefined) {
+      delete process.env['TZ'];
+    } else {
+      process.env['TZ'] = TZ;
+    }
+  });
+  importSample();
+  fixToday(t);
+  process.env['TZ'] = 'Pacific/Kiritimati';
+  const today = { work: 'thyme:plant', day: '2027-04-15', who: 'този компютър' };
+  assert.deepEqual((await tick('thyme:plant', {})).body, today);
+  const refused = await statusAndError(tick('thyme:plant', { day: '2027-04-16' }));
+  assert.deepEqual(refused, [400, 'bad_request']);
+  assert.deepEqual(await ticks(), [today]);
+  assert.equal((await tick('hail-net', { day: '2027-04-15' })).status, 200);
 });
 
 test('an unexpected failure goes to the log and not to the visitor', async (t) => {
@@ -327,6 +484,93 @@ test('every listening page hears of an undo, once', async () => {
   for (const line of lines) {
     assert.deepEqual(await said(line, 2), [eventOf(3), eventOf(4)]);
   }
+});
+
+test('a listening page hears of a tick, of one in its place and of its removal', async (t) => {
+  fixToday(t);
+  importSample();
+  const line = await open('GET', '/api/events');
+  await tick('thyme:plant', { day: '2026-04-12' });
+  assert.deepEqual(await said(line, 1), [eventOf(1)]);
+  await tick('thyme:plant', { day: '2026-04-11' });
+  assert.deepEqual(await said(line, 1), [eventOf(1)]);
+  await untick('thyme:plant');
+  assert.deepEqual(await said(line, 1), [eventOf(1)]);
+  // There was none, so nothing is told before the next change.
+  await untick('thyme:plant');
+  moveThyme('round-east', store);
+  assert.deepEqual(await said(line, 1), [eventOf(2)]);
+});
+
+test('a listening page hears of a tick through MCP', async () => {
+  importSample();
+  const { port } = server.address() as AddressInfo;
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
+  try {
+    const line = await open('GET', '/api/events');
+    await client.callTool({ name: 'tick_work', arguments: { work: 'hail-net', done: true } });
+    assert.deepEqual(await said(line, 1), [eventOf(1)]);
+    await client.callTool({ name: 'tick_work', arguments: { work: 'hail-net', done: false } });
+    assert.deepEqual(await said(line, 1), [eventOf(1)]);
+  } finally {
+    await client.close();
+  }
+});
+
+test('a listening page hears of the tick of another process within two seconds', async () => {
+  importSample();
+  const line = await open('GET', '/api/events');
+  for (const action of [
+    () => other.tick('thyme:plant', '2026-04-12', WHO),
+    () => other.tick('thyme:plant', '2026-04-11', WHO),
+    () => other.untick('thyme:plant'),
+  ]) {
+    const start = performance.now();
+    action();
+    assert.deepEqual(await said(line, 1), [eventOf(1)]);
+    assert.ok(performance.now() - start < 2000);
+  }
+});
+
+test('a change of the garden is told once, also after a tick and beside one', async () => {
+  importSample();
+  store.tick('hail-net', '2026-04-12', WHO);
+  const line = await open('GET', '/api/events');
+  // The ticks from before the line opened are not told.
+  moveThyme('round-east', store);
+  assert.deepEqual(await said(line, 1), [eventOf(2)]);
+  other.tick('thyme:plant', '2026-04-12', WHO);
+  moveThyme('round-west');
+  // The change by its number, and then the tick with the same one.
+  assert.deepEqual(await said(line, 2), [eventOf(3), eventOf(3)]);
+  moveThyme('round-east');
+  assert.deepEqual(await said(line, 1), [eventOf(4)]);
+});
+
+test('a tick on the site does not hide a change of another process just before it', async (t) => {
+  fixToday(t);
+  importSample();
+  const line = await open('GET', '/api/events');
+  moveThyme('round-east');
+  await tick('thyme:plant', { day: '2026-04-12' });
+  assert.deepEqual(await said(line, 2), [eventOf(2), eventOf(2)]);
+  moveThyme('round-west');
+  assert.deepEqual(await said(line, 1), [eventOf(3)]);
+});
+
+test('a tick is written and answered though the open lines cannot be told, and is told later', async (t) => {
+  fixToday(t);
+  importSample();
+  const line = await open('GET', '/api/events');
+  const log = t.mock.method(console, 'error', () => undefined);
+  const mark = t.mock.method(store, 'tickMark', () => {
+    throw new Error('the disk is busy');
+  });
+  assert.equal((await tick('thyme:plant', { day: '2026-04-12' })).status, 200);
+  assert.match(String(log.mock.calls[0]?.arguments[0]), /the disk is busy/);
+  mark.mock.restore();
+  assert.deepEqual(await said(line, 1), [eventOf(1)]);
 });
 
 test('a comment every 25 seconds keeps a quiet line open', async (t) => {

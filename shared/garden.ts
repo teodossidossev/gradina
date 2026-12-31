@@ -199,6 +199,31 @@ const gardenNote = z
   })
   .describe('A note about the garden, such as the plan of a year.');
 
+const chore = z
+  .strictObject({
+    id: ownId,
+    title: name.describe('What to do, in Bulgarian, such as „Махни колтуците“.'),
+    beds: z
+      .array(id)
+      .describe('The ids of its beds, each one once. An empty list means the whole garden.'),
+    from: day.describe('The first day on which it may be done, as 2027-05-03.'),
+    to: day.describe(
+      'The last day on which it may be done, as 2027-09-26. The same as "from" for a single day.',
+    ),
+    everyWeeks: z
+      .int()
+      .min(1)
+      .max(26)
+      .nullable()
+      .describe(
+        'null for something done once between "from" and "to". Else it is done once in a week from Monday to Sunday: 1 for every week, 2 for every second one, up to 26, counted from the week of "from".',
+      ),
+    note,
+  })
+  .describe(
+    'Work that no planting tells of itself, such as feeding the plants or putting a net over them.',
+  );
+
 export const gardenSchema = z.strictObject({
   name,
   area: z
@@ -219,8 +244,9 @@ export const gardenSchema = z.strictObject({
   crops: z.array(crop),
   varieties: z.array(variety),
   plantings: z.array(planting),
-  // A file from before the notes has no such list.
+  // A file from before one of these lists does not have it.
   notes: z.array(gardenNote).default([]),
+  chores: z.array(chore).default([]),
 });
 
 export type Garden = z.infer<typeof gardenSchema>;
@@ -230,3 +256,4 @@ export type Crop = z.infer<typeof crop>;
 export type Variety = z.infer<typeof variety>;
 export type Planting = z.infer<typeof planting>;
 export type GardenNote = z.infer<typeof gardenNote>;
+export type Chore = z.infer<typeof chore>;

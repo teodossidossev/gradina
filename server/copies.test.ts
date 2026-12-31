@@ -83,16 +83,19 @@ function onceBefore(t: TestContext, statement: string, happens: () => void): voi
 }
 
 // Opened as the README says it: the copy in the place of the garden's own file.
-function gardenOf(copy: string): Garden | null {
+function opened(copy: string): ReturnType<Store['read']> {
   const place = mkdtempSync(join(parent, 'opened-'));
   writeFileSync(join(place, 'garden.sqlite'), readFileSync(join(folder, copy)));
-  const opened = openStore(place);
+  const store = openStore(place);
   try {
-    return opened.read().garden;
+    return store.read();
   } finally {
-    opened.close();
+    store.close();
   }
 }
+
+const gardenOf = (copy: string) => opened(copy).garden;
+const ticksOf = (copy: string) => opened(copy).ticks;
 
 test('a copy opens, holds the same garden and is for its owner alone', (t) => {
   importSample();
@@ -129,6 +132,66 @@ test('a night without a change writes no copy', (t) => {
   clock.tick(48 * HOUR);
   assert.deepEqual(files(), [nameOf('2027-04-15')]);
   assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+});
+
+const VISITOR = { login: 'guest@example.com', name: 'Guest' };
+
+test('a day with only a tick, with only another in its place and with only its removal get a copy', (t) => {
+  importSample();
+  const clock = clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  assert.deepEqual(ticksOf(nameOf('2027-04-15')), []);
+
+  store.tick('thyme:plant', '2027-04-15', VISITOR);
+  clock.tick(24 * HOUR);
+  const tick = { work: 'thyme:plant', day: '2027-04-15', who: 'Guest' };
+  assert.deepEqual(ticksOf(nameOf('2027-04-16')), [tick]);
+
+  store.tick('thyme:plant', '2027-04-14', VISITOR);
+  clock.tick(24 * HOUR);
+  assert.deepEqual(ticksOf(nameOf('2027-04-17')), [{ ...tick, day: '2027-04-14' }]);
+
+  store.untick('thyme:plant');
+  clock.tick(24 * HOUR);
+  assert.deepEqual(ticksOf(nameOf('2027-04-18')), []);
+  assert.deepEqual(copies.newest(), { day: '2027-04-18', ok: true });
+});
+
+test('a night after a day without a new tick writes no copy', (t) => {
+  importSample();
+  store.tick('thyme:plant', '2027-04-15', VISITOR);
+  store.tick('hail-net', '2027-04-20', VISITOR);
+  const clock = clockAt(t, '2027-04-20T12:00');
+  copies.start();
+  clock.tick(48 * HOUR);
+  assert.deepEqual(files(), [nameOf('2027-04-20')]);
+  assert.deepEqual(copies.newest(), { day: '2027-04-20', ok: true });
+});
+
+test('a tick by another login under the same name gets a copy', (t) => {
+  importSample();
+  const clock = clockAt(t, '2027-04-15T12:00');
+  store.tick('thyme:plant', '2027-04-15', VISITOR);
+  copies.start();
+  store.tick('thyme:plant', '2027-04-15', { ...VISITOR, login: 'other@example.com' });
+  clock.tick(24 * HOUR);
+  assert.deepEqual(files(), [nameOf('2027-04-15'), nameOf('2027-04-16')]);
+});
+
+test('a copy from before the ticks is still the copy of a garden that has none, and of no other', (t) => {
+  importSample();
+  const clock = clockAt(t, '2027-04-15T12:00');
+  copies.start();
+  const copy = new DatabaseSync(join(folder, nameOf('2027-04-15')));
+  copy.exec('DROP TABLE ticks');
+  copy.close();
+  clock.tick(24 * HOUR);
+  assert.deepEqual(files(), [nameOf('2027-04-15')]);
+  assert.deepEqual(copies.newest(), { day: '2027-04-15', ok: true });
+
+  store.tick('thyme:plant', '2027-04-16', VISITOR);
+  clock.tick(24 * HOUR);
+  assert.deepEqual(files(), [nameOf('2027-04-15'), nameOf('2027-04-17')]);
 });
 
 test('a garden that nobody has described yet is not copied', (t) => {

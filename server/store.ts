@@ -3,8 +3,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import type { Day } from '../shared/day.ts';
 import { gardenSchema, type Garden } from '../shared/garden.ts';
 import { checkGarden, LISTS, type Finding, type List } from '../shared/rules.ts';
+import { workOf, type Tick } from '../shared/works.ts';
 
 export interface Who {
   // The Tailscale login, or null for somebody at this computer.
@@ -53,8 +55,9 @@ export interface ChangeResult extends TrialResult {
 }
 
 export interface Store {
-  // The garden and the number of the last change, both of the same moment.
-  read(): { garden: Garden | null; version: number };
+  // The garden, the number of the last change and the ticks of the works that the garden has now, by
+  // the id of the work. All of them are of the same moment.
+  read(): { garden: Garden | null; version: number; ticks: Tick[] };
   // All of the operations or none of them.
   change(ops: Operation[], by: Actor & { summary: string }): ChangeResult;
   // What `change` would answer, or its refusal, without writing anything.
@@ -63,10 +66,18 @@ export interface Store {
   // The newest first.
   changes(limit: number): Change[];
   importGarden(garden: Garden, options: { who: Who; replace: boolean }): ChangeResult;
+  // Says that a work of the garden is done, in the place of what was said of it before. The tick
+  // never tells the login, also when `who` has no other name.
+  tick(work: string, day: Day, who: Who): Tick;
+  // Takes the tick of a work of the garden away, when there is one.
+  untick(work: string): void;
+  // Another text than before after every tick that is made, replaced or taken away.
+  tickMark(): string;
   // Another number than before after a write by another connection, not after one by this store.
   dataVersion(): number;
   // Tells the number of every change that this store writes, once it is written, which
-  // `dataVersion` cannot tell. The listener must not throw. The answer ends it.
+  // `dataVersion` cannot tell. A tick has no number, so after one the last number comes again. The
+  // listener must not throw. The answer ends it.
   onChange(listener: (number: number) => void): () => void;
   close(): void;
 }
@@ -101,6 +112,12 @@ export class StoreError extends Error {
     this.errors = errors;
   }
 }
+
+export const unknownWork = (id: string): StoreError =>
+  new StoreError('not_found', `The garden has no work with the id ${id}.`);
+
+// Who has ticked a work, when only the login could tell it.
+const WITHOUT_NAME = 'без име';
 
 const FORMAT = 1;
 const WAIT_FOR_OTHERS_MS = 5000;
@@ -142,6 +159,18 @@ const TABLES = `
     after_place INTEGER,
     after_json TEXT,
     PRIMARY KEY (change, list, id)
+  ) STRICT;
+`;
+
+// Beside the format and not a new one, because a release from before the ticks still has to open the
+// file. It leaves this table alone.
+const TICKS = `
+  CREATE TABLE IF NOT EXISTS ticks (
+    work TEXT PRIMARY KEY,
+    day TEXT NOT NULL,
+    at TEXT NOT NULL,
+    login TEXT,
+    name TEXT NOT NULL
   ) STRICT;
 `;
 
@@ -213,15 +242,14 @@ function prepare(database: DatabaseSync, file: string): void {
     );
   }
   switchToWal(database);
-  if (format() === 0) {
-    transaction(database, 'IMMEDIATE', () => {
-      // The other process may have made the tables while this one waited.
-      if (format() === 0) {
-        database.exec(TABLES);
-        database.exec(`PRAGMA user_version = ${FORMAT}`);
-      }
-    });
-  }
+  transaction(database, 'IMMEDIATE', () => {
+    // Asked only now, because another process may have made the tables while this one waited.
+    if (format() === 0) {
+      database.exec(TABLES);
+      database.exec(`PRAGMA user_version = ${FORMAT}`);
+    }
+    database.exec(TICKS);
+  });
 }
 
 // SQLite does not wait here by itself: on a new file it refuses at once while another process, such
@@ -271,11 +299,11 @@ class SqliteStore implements Store {
     this.#database = database;
   }
 
-  read(): { garden: Garden | null; version: number } {
-    return transaction(this.#database, 'DEFERRED', () => ({
-      garden: gardenOf(this.#things()),
-      version: this.#lastNumber(),
-    }));
+  read(): { garden: Garden | null; version: number; ticks: Tick[] } {
+    return transaction(this.#database, 'DEFERRED', () => {
+      const garden = gardenOf(this.#things());
+      return { garden, version: this.#lastNumber(), ticks: this.#ticksOf(garden) };
+    });
   }
 
   change(ops: Operation[], by: Actor & { summary: string }): ChangeResult {
@@ -359,6 +387,29 @@ class SqliteStore implements Store {
     });
   }
 
+  tick(work: string, day: Day, { login, name }: Who): Tick {
+    // Without a display name the login is the name of a visitor, and a tick tells it to nobody.
+    const isLogin = name.toLowerCase() === login?.toLowerCase();
+    const who = isLogin ? WITHOUT_NAME : name;
+    this.#writeTick(work, () =>
+      this.#database
+        .prepare('INSERT OR REPLACE INTO ticks (work, day, at, login, name) VALUES (?, ?, ?, ?, ?)')
+        .run(work, day, this.#timeOfTick(), login, who),
+    );
+    return { work, day, who };
+  }
+
+  untick(work: string): void {
+    this.#writeTick(work, () =>
+      this.#database.prepare('DELETE FROM ticks WHERE work = ?').run(work),
+    );
+  }
+
+  tickMark(): string {
+    const { count, newest } = this.#storedTicks();
+    return `${count} ${newest ?? ''}`;
+  }
+
   dataVersion(): number {
     const row = this.#database.prepare('PRAGMA data_version').get();
     return (row as { data_version: number }).data_version;
@@ -376,8 +427,51 @@ class SqliteStore implements Store {
   // Takes the lock before the first read, so that no other process writes between the two.
   #write(work: () => ChangeResult): ChangeResult {
     const result = transaction(this.#database, 'IMMEDIATE', work);
-    this.#listeners.forEach((listener) => listener(result.change.number));
+    this.#tell(result.change.number);
     return result;
+  }
+
+  #tell(number: number): void {
+    this.#listeners.forEach((listener) => listener(number));
+  }
+
+  // Under the lock too, so that the work is still there when its tick is written.
+  #writeTick(work: string, write: () => { changes: number | bigint }): void {
+    const { version, changes } = transaction(this.#database, 'IMMEDIATE', () => {
+      const garden = gardenOf(this.#things());
+      if (garden === null || workOf(garden, work) === null) {
+        throw unknownWork(work);
+      }
+      return { version: this.#lastNumber(), changes: write().changes };
+    });
+    if (changes > 0) {
+      this.#tell(version);
+    }
+  }
+
+  // Now, or a millisecond after the newest tick when the clock does not say more than that one:
+  // `tickMark` would hide a tick that takes the place of another otherwise.
+  #timeOfTick(): string {
+    const { newest } = this.#storedTicks();
+    const after = newest === null ? 0 : Date.parse(newest) + 1;
+    return new Date(Math.max(Date.now(), after)).toISOString();
+  }
+
+  #storedTicks(): { count: number; newest: string | null } {
+    const row = this.#database.prepare('SELECT count(*) AS count, max(at) AS newest FROM ticks');
+    return row.get() as { count: number; newest: string | null };
+  }
+
+  #ticksOf(garden: Garden | null): Tick[] {
+    if (garden === null) {
+      return [];
+    }
+    const rows = this.#database
+      .prepare('SELECT work, day, name FROM ticks ORDER BY work')
+      .all() as unknown as { work: string; day: Day; name: string }[];
+    return rows
+      .filter(({ work }) => workOf(garden, work) !== null)
+      .map(({ work, day, name }) => ({ work, day, who: name }));
   }
 
   #changed(ops: Operation[], by: Actor & { summary: string }): ChangeResult {

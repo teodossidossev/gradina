@@ -1,10 +1,18 @@
 import type { Day } from './day.ts';
-import type { Bed, Garden, Planting } from './garden.ts';
+import type { Bed, Chore, Garden, Planting } from './garden.ts';
 import { placesOf, type Place } from './season.ts';
 
 // The fields of a garden that hold things with an id. Not beside the schema, because whoever imports
 // a value from there gets the whole library of the schema, which the pages do not need.
-export const LISTS = ['structures', 'beds', 'crops', 'varieties', 'plantings', 'notes'] as const;
+export const LISTS = [
+  'structures',
+  'beds',
+  'crops',
+  'varieties',
+  'plantings',
+  'notes',
+  'chores',
+] as const;
 export type List = (typeof LISTS)[number];
 
 export interface Finding {
@@ -52,24 +60,28 @@ export function checkGarden(garden: Garden): Findings {
       ...garden.plantings.flatMap((planting) => placeErrors(garden, planting)),
       ...frostErrors(garden),
       ...garden.plantings.flatMap(dayErrors),
+      ...garden.chores.flatMap(choreErrors),
     ],
     remarks: [...nearPlantings(garden), ...repeatedFamilies(garden), ...bedsOutside(garden)],
   };
 }
 
 function sharedIds(garden: Garden): Finding[] {
-  return LISTS.flatMap((list) => {
-    const times = new Map<string, number>();
-    for (const { id } of garden[list]) {
-      times.set(id, (times.get(id) ?? 0) + 1);
-    }
-    return [...times]
-      .filter(([, count]) => count > 1)
-      .map(([id, count]) => ({
-        at: `${list}/${id}`,
-        text: `The list has ${count} entries with this id.`,
-      }));
-  });
+  return LISTS.flatMap((list) =>
+    repeated(garden[list].map(({ id }) => id)).map(([id, count]) => ({
+      at: `${list}/${id}`,
+      text: `The list has ${count} entries with this id.`,
+    })),
+  );
+}
+
+// The ids that stand there more than once, and how many times.
+function repeated(ids: string[]): [id: string, count: number][] {
+  const times = new Map<string, number>();
+  for (const id of ids) {
+    times.set(id, (times.get(id) ?? 0) + 1);
+  }
+  return [...times].filter(([, count]) => count > 1);
 }
 
 function unknownIds(garden: Garden): Finding[] {
@@ -88,6 +100,9 @@ function unknownIds(garden: Garden): Finding[] {
       ...unknown(`plantings/${id}`, 'bed', 'beds', bed),
       ...unknown(`plantings/${id}`, 'variety', 'varieties', variety),
     ]),
+    ...garden.chores.flatMap(({ id, beds }) =>
+      [...new Set(beds)].flatMap((bed) => unknown(`chores/${id}`, 'bed', 'beds', bed)),
+    ),
   ];
 }
 
@@ -191,6 +206,16 @@ function dayErrors({ id, start, seedlings, from, to, harvest }: Planting): Findi
     texts.push(`The last day in the bed, ${to}, is before the first one, ${from}.`);
   }
   return texts.map((text) => ({ at: `plantings/${id}`, text }));
+}
+
+function choreErrors({ id, beds, from, to }: Chore): Finding[] {
+  const texts = repeated(beds).map(
+    ([bed, count]) => `The bed "${bed}" stands ${count} times among its beds.`,
+  );
+  if (to < from) {
+    texts.push(`The last day, ${to}, is before the first one, ${from}.`);
+  }
+  return texts.map((text) => ({ at: `chores/${id}`, text }));
 }
 
 function nearPlantings(garden: Garden): Finding[] {

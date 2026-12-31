@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { IncomingHttpHeaders } from 'node:http';
 import { test } from 'node:test';
-import { isKnownHost, mayChange, visitorOf } from './visitor.ts';
+import { isKnownHost, mayChange, mayTick, mayUntick, visitorOf } from './visitor.ts';
 
 const OWNERS = ['Owner@Example.com'];
 const TAILNET = 'garden.example.ts.net';
@@ -64,6 +64,20 @@ test('only this computer and the hosts of the settings are known, whatever the p
   for (const host of [undefined, '', 'evil.example', `${TAILNET}.evil.example`, 'localhost:x']) {
     assert.equal(isKnownHost(host, [TAILNET]), false, String(host));
   }
+});
+
+test('a tick needs no owner and no foreign origin, and a JSON body when it has one', () => {
+  const page = { host: TAILNET, origin: `https://${TAILNET}` };
+  const json = { 'content-type': 'application/json' };
+  assert.equal(mayTick({ ...page, ...json }), true);
+  assert.equal(mayTick({ host: TAILNET, ...json }), true);
+  assert.equal(mayTick(page), false);
+  assert.equal(mayTick({ ...page, 'content-type': 'text/plain' }), false);
+  assert.equal(mayTick({ ...page, ...json, origin: 'https://evil.example' }), false);
+
+  assert.equal(mayUntick(page), true);
+  assert.equal(mayUntick({ host: TAILNET }), true);
+  assert.equal(mayUntick({ ...page, origin: 'https://evil.example' }), false);
 });
 
 test('a change needs an owner, a JSON body and no foreign origin', () => {
