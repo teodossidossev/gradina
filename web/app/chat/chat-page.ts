@@ -15,12 +15,14 @@ import { ActivatedRoute, Router } from '@angular/router';
 import {
   checkQuestion,
   LONGEST_QUESTION,
+  QUESTIONS_TOLD,
   type Assistant,
   type ChatQuestion,
   type FailureReason,
   type QuestionState,
 } from '../../../shared/chat.ts';
 import { GardenData } from '../garden/garden-data';
+import { dayInYear, MONTHS, TODAY } from '../garden/words';
 import { partsOf } from '../notes/markdown';
 import { SiteNav } from '../site-nav';
 import { ChatData } from './chat-data';
@@ -62,6 +64,7 @@ export class ChatPage {
   private readonly router = inject(Router);
   private readonly garden = inject(GardenData);
   private readonly data = inject(ChatData);
+  private readonly askToday = inject(TODAY);
 
   private readonly query = toSignal(inject(ActivatedRoute).queryParamMap, { requireSync: true });
   // Where the reader stood on the map.
@@ -84,9 +87,12 @@ export class ChatPage {
 
   protected readonly exchanges = computed(() => {
     const questions = this.data.questions() ?? [];
+    const year = this.askToday().slice(0, 4);
     return questions.map((one, index) => ({
       number: one.number,
       question: one.question,
+      at: one.at,
+      asked: momentWords(new Date(one.at), year),
       newConversation: one.newConversation,
       words: wordsFor(one),
       parts: one.answer === null ? [] : partsBelow(one.answer, this.address()),
@@ -100,6 +106,7 @@ export class ChatPage {
   protected readonly problem = computed(() => checkQuestion(this.draft()).problem);
 
   protected readonly longest = LONGEST_QUESTION;
+  protected readonly mostTold = QUESTIONS_TOLD;
 
   // What a screen reader is told when a question that waited does so no more. With its number, because
   // the same words of the next question are news only in an element of their own.
@@ -198,6 +205,13 @@ function wordsFor({ state, assistant, reason }: ChatQuestion): string | null {
     return null;
   }
   return state === 'failed' ? FAILURES[assistant][reason ?? 'other'] : WORDS[state];
+}
+
+// The day and the hour of the reader's own clock: „28 юни, 14:20“.
+function momentWords(moment: Date, year: string): string {
+  const two = (number: number): string => String(number).padStart(2, '0');
+  const day = `${moment.getFullYear()}-${two(moment.getMonth() + 1)}-${two(moment.getDate())}`;
+  return `${dayInYear(day, year, MONTHS)}, ${two(moment.getHours())}:${two(moment.getMinutes())}`;
 }
 
 const goToEnd = (): void =>

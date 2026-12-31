@@ -23,7 +23,7 @@ app-chat-page h2 {
   width: fit-content;
   max-width: 100%;
   box-sizing: border-box;
-  margin: 0 0 var(--space-3);
+  margin: 0 0 var(--space-1);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--corner);
   background: var(--title-open);
@@ -31,6 +31,12 @@ app-chat-page h2 {
   font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+app-chat-page time {
+  display: block;
+  margin: 0 0 var(--space-3);
+  font-size: var(--small-size);
 }
 
 app-chat-page p {
