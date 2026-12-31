@@ -10,10 +10,12 @@ ul {
   list-style: none;
 }
 
-/* The days, the box, the words, and who has done it. */
+/* The days, the box, the words, and who has done it. The column of the days is wider than in other
+   lists by a part of the space before the box, which would else take letters from their lines. */
 li {
+  --when-column: calc(var(--when-width) + var(--space-1));
   display: grid;
-  grid-template-columns: var(--when-width) auto minmax(0, 1fr) var(--done-width);
+  grid-template-columns: var(--when-column) auto minmax(0, 1fr) var(--done-width);
   align-items: baseline;
   padding: var(--space-3) 0;
 }
@@ -35,7 +37,7 @@ p {
 }
 
 .when {
-  padding-right: var(--space-1);
+  padding-right: var(--space-2);
   color: var(--ink-soft);
   font-size: var(--small-size);
 }
@@ -173,7 +175,7 @@ label {
    holds on every phone, also with smaller letters. */
 @container (max-width: max(41rem, 656px)) {
   li {
-    grid-template-columns: var(--when-width) auto minmax(0, 1fr);
+    grid-template-columns: var(--when-column) auto minmax(0, 1fr);
   }
 
   .answer {

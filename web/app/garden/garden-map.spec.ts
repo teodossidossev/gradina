@@ -10,6 +10,7 @@ const LETTER = 0.45;
 
 const lettuce = garden.plantings.find(({ id }) => id === 'cut-lettuce') as Planting;
 const greenOnions = garden.plantings.find(({ id }) => id === 'green-onions') as Planting;
+const tomatoes = garden.plantings.find(({ id }) => id === 'early-tomatoes') as Planting;
 
 describe('GardenMap', () => {
   // jsdom has no layout, so the map gets the size that a test gives it.
@@ -147,7 +148,6 @@ describe('GardenMap', () => {
   });
 
   it('gives no name to a planting between the plants of a wider one', async () => {
-    const tomatoes = garden.plantings.find(({ id }) => id === 'early-tomatoes') as Planting;
     const between: Planting = {
       ...tomatoes,
       id: 'between',
@@ -161,7 +161,6 @@ describe('GardenMap', () => {
   });
 
   describe('the name of a planting that is only partly between wider ones', () => {
-    const tomatoes = garden.plantings.find(({ id }) => id === 'early-tomatoes') as Planting;
     // Two rows of two in 60 cm, from 30 to 90 cm in width and from `y` to `y` + 50 cm in length.
     const block = (id: string, y: number): Planting => ({
       ...tomatoes,
@@ -192,7 +191,112 @@ describe('GardenMap', () => {
     });
 
     it('stays when one plant is between two wider plantings at once', async () => {
-      expect(await named(block('north', 30), block('also-north', 40))).toBe(true);
+      // Of two crops, since two of one crop would count as one planting here.
+      const peppers = { ...block('also-north', 40), variety: 'pepper-horn' };
+      expect(await named(block('north', 30), peppers)).toBe(true);
+    });
+  });
+
+  describe('the names of plantings of one crop in a raised bed', () => {
+    // One plant, or a column of plants that are 50 cm apart, from the corner of the bed.
+    const planted = (variety: string, x: number, y: number, rows = 1, spread = 50): Planting => ({
+      ...tomatoes,
+      id: `${variety}-${x}-${y}`,
+      variety,
+      count: rows,
+      layout: { kind: 'grid', x, y, columns: 1, rows, columnGap: 50, rowGap: 50 },
+      spread,
+    });
+    const noon = { id: 'tomato-noon', crop: 'tomato', name: 'Обедна', link: null, note: '' };
+    const varieties = [...garden.varieties, noon];
+    // The bed lies 60 cm from the west and 100 cm from the north of the garden. The names are 12.5 cm
+    // high there, „Ранна зора“ is 56.25 cm long and „Есенна жарава“ 73.125 cm.
+    const namesOf = async (...plantings: Planting[]) => {
+      const { map } = await open({ garden: { ...garden, varieties, plantings } });
+      return [...map.querySelectorAll('.inside')].map((one) => ({
+        text: one.textContent?.trim(),
+        x: Number(one.getAttribute('x')),
+        y: Number(one.getAttribute('y')),
+      }));
+    };
+    const textsOf = async (...plantings: Planting[]) =>
+      (await namesOf(...plantings)).map(({ text }) => text);
+
+    it('are the one of the crop, in the middle, when they would lie on one another', async () => {
+      const names = await namesOf(
+        planted('tomato-dawn', 30, 200),
+        planted('tomato-ember', 90, 200),
+      );
+      expect(names).toEqual([{ text: 'Домат', x: 120, y: 300 }]);
+    });
+
+    it('stay those of the varieties 200 cm apart from north to south', async () => {
+      const names = await namesOf(
+        planted('tomato-dawn', 60, 100),
+        planted('tomato-ember', 60, 300),
+      );
+      expect(names).toEqual([
+        { text: 'Ранна зора', x: 120, y: 200 },
+        { text: 'Есенна жарава', x: 120, y: 400 },
+      ]);
+    });
+
+    it('stay when one ends where the other begins, and not when it is a little nearer', async () => {
+      const first = planted('tomato-dawn', 60, 100);
+      expect(await textsOf(first, planted('tomato-ember', 60, 112.5))).toHaveLength(2);
+      TestBed.resetTestingModule();
+      expect(await textsOf(first, planted('tomato-ember', 60, 112.49))).toEqual(['Домат']);
+    });
+
+    it('are one when only the name between them touches both', async () => {
+      const [north, south] = [planted('tomato-dawn', 60, 100), planted('tomato-noon', 60, 120)];
+      expect(await textsOf(north, south)).toHaveLength(2);
+      TestBed.resetTestingModule();
+      const names = await namesOf(north, south, planted('tomato-ember', 60, 110));
+      expect(names).toEqual([{ text: 'Домат', x: 120, y: 210 }]);
+    });
+
+    it('stay when only the common name of two others comes to lie on it', async () => {
+      // The third stands south of the first and west of the second, and touches neither.
+      const [first, second] = [planted('tomato-dawn', 30, 100), planted('tomato-ember', 90, 112)];
+      const third = planted('tomato-dawn', 25, 113);
+      expect(await textsOf(first, third)).toHaveLength(2);
+      TestBed.resetTestingModule();
+      expect(await textsOf(second, third)).toHaveLength(2);
+      TestBed.resetTestingModule();
+      expect(await namesOf(first, second, third)).toEqual([
+        { text: 'Домат', x: 120, y: 206 },
+        { text: 'Ранна зора', x: 85, y: 213 },
+      ]);
+    });
+
+    it('leave out a narrower crop between two that have one name together', async () => {
+      const rows = [
+        planted('tomato-dawn', 30, 100, 4),
+        planted('tomato-ember', 90, 100, 4),
+      ] as const;
+      const lettuces = planted('lettuce-snow', 60, 120, 3, 25);
+      expect(await textsOf(...rows, lettuces)).toEqual(['Домат']);
+      TestBed.resetTestingModule();
+      // One row alone has nothing between its plants.
+      expect(await textsOf(rows[0], lettuces)).toEqual(['Ранна зора', 'Снежна глава']);
+    });
+
+    it('leave out a crop that is narrower than only the widest of them', async () => {
+      const texts = await textsOf(
+        planted('tomato-dawn', 30, 100, 4, 30),
+        planted('tomato-ember', 90, 100, 4, 50),
+        planted('lettuce-snow', 60, 120, 3, 40),
+      );
+      expect(texts).toEqual(['Домат']);
+    });
+
+    it('stay when the name that they touch is the one of another crop', async () => {
+      const texts = await textsOf(
+        planted('tomato-dawn', 30, 200),
+        planted('lettuce-snow', 90, 200),
+      );
+      expect(texts).toEqual(['Ранна зора', 'Снежна глава']);
     });
   });
 

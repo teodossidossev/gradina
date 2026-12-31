@@ -187,6 +187,17 @@ interface Growing extends Sort {
   planting: Planting;
 }
 
+// What has one name in a raised bed: a planting, or several of one crop.
+interface Spot {
+  // The id of the planting, or of one of several.
+  id: string;
+  crop: Crop;
+  // How wide its plants become, or the widest of them.
+  spread: number;
+  places: Place[];
+  name: Name;
+}
+
 // Tells the size of an element of the component, now and whenever it changes.
 export function watchSize(
   element: Signal<ElementRef<Element>>,
@@ -586,34 +597,48 @@ function trunkOf({ width, length }: Structure): number {
 // The names of what stands in a raised bed, each in the middle of its plants. One of which at least
 // half stands among wider plants gets none, since its name would cover theirs.
 function namesIn(bed: Bed, growing: Growing[], naming: Naming): (Name & { id: string })[] {
-  const { garden, size } = naming;
-  const spots = growing.map((one) => {
-    const places = placesOf(bed, one.planting);
-    return { ...one, places, box: boxAround(places) };
+  const nameAmid = (places: Place[], text: string): Name => {
+    const middle = middleOf(places);
+    const [x, y] = [bed.x + middle.x, bed.y + middle.y];
+    return insideArea({ text, x, y, size: naming.size, turned: false }, naming);
+  };
+  const single = growing.map(({ planting, crop, variety }): Spot => {
+    const several = naming.garden.varieties.filter((one) => one.crop === crop.id).length > 1;
+    const places = placesOf(bed, planting);
+    const name = nameAmid(places, several ? variety.name : crop.name);
+    return { id: planting.id, crop, spread: planting.spread, places, name };
   });
+  const spots = joinTouching(single, nameAmid).map((one) => ({
+    ...one,
+    box: boxAround(one.places),
+  }));
   return spots
-    .filter(({ planting, places }) => {
-      const wider = spots.filter((other) => other.planting.spread > planting.spread);
+    .filter(({ spread, places }) => {
+      const wider = spots.filter((other) => other.spread > spread);
       const among = places.filter((place) => wider.some(({ box }) => isIn(box, place)));
       return among.length < places.length / 2;
     })
-    .map(({ planting, crop, variety, places }) => {
-      const middle = middleOf(places);
-      const several = garden.varieties.filter((one) => one.crop === crop.id).length > 1;
-      return {
-        id: planting.id,
-        ...insideArea(
-          {
-            text: several ? variety.name : crop.name,
-            x: bed.x + middle.x,
-            y: bed.y + middle.y,
-            size,
-            turned: false,
-          },
-          naming,
-        ),
-      };
-    });
+    .map(({ id, name }) => ({ id, ...name }));
+}
+
+// Those of one crop whose names touch, also through others, become one with the name of the crop. Only
+// their own names count: one that touches none keeps its name, also where a common one lies on it.
+function joinTouching(all: Spot[], nameAmid: (places: Place[], text: string) => Name): Spot[] {
+  const touch = (one: Spot, other: Spot): boolean =>
+    one.crop.id === other.crop.id && overlap(boxOf(one.name), boxOf(other.name));
+  let groups: Spot[][] = [];
+  for (const one of all) {
+    const touched = groups.filter((group) => group.some((other) => touch(one, other)));
+    groups = [...groups.filter((group) => !touched.includes(group)), [...touched.flat(), one]];
+  }
+  return groups.map((group) => {
+    const whole = group.reduce((sum, one) => ({
+      ...sum,
+      spread: Math.max(sum.spread, one.spread),
+      places: [...sum.places, ...one.places],
+    }));
+    return group.length === 1 ? whole : { ...whole, name: nameAmid(whole.places, whole.crop.name) };
+  });
 }
 
 // The lines one below the other in the middle of the bed. When they are wider than a bed that is
