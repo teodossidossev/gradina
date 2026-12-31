@@ -2,7 +2,8 @@
 
 A site for a vegetable garden: a map of the beds drawn to scale, what stands where on every day of
 the year, and what to sow, plant and harvest when. Changes go in through an MCP server, so an
-assistant such as Claude can make them for you.
+assistant such as Claude can make them for you. On the page of the crops an owner also writes how many
+kilograms of a crop are wanted, and changes the number of roots.
 
 The site is in Bulgarian. It runs on your own computer and is meant to be reached only through your
 own network, for example with [Tailscale](https://tailscale.com/). This repository holds the bare

@@ -224,7 +224,7 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
             throw new StoreError('no_change', `The planting ${id} has ${count} roots already.`);
           }
           const seedlingsSown = ticks.some(({ work }) => work === `${id}:sow_seedlings`);
-          const fields = withRoots(planting, count, seedlingsSown);
+          const fields = withRoots(garden, planting, count, seedlingsSown);
           if (fields === null) {
             throw new StoreError('breaks_rules', `The planting ${id} has no place for ${count}.`);
           }
