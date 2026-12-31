@@ -21,6 +21,9 @@ export interface GardenChat {
   // Keeps the question and starts the assistant, without waiting for its answer. The port is the one
   // of this site.
   ask(question: string, port: number): ChatQuestion | ChatRefusal;
+  // The number of the question that waits for its answer from this server, or null. The file alone
+  // cannot tell it from one that was interrupted.
+  waiting(): number | null;
   // Ends the assistant. From then on nothing is started and nothing is written.
   close(): void;
 }
@@ -41,13 +44,18 @@ export function gardenChat(
 
   const told = (kept: KeptQuestion, firstAnswered: number | null): ChatQuestion => {
     const { number, at, question, answer, isNew } = kept;
+    const state = stateOf(kept, waiting === number);
     return {
       number,
       at,
       question,
-      state: stateOf(kept, waiting === number),
+      state,
       answer,
       newConversation: isNew && firstAnswered !== null && firstAnswered < number,
+      changes: store
+        .changesNumbered(kept.changes)
+        .map(({ undone, ...change }) => ({ ...change, undone: undone !== null })),
+      reason: state === 'failed' ? (kept.reason ?? 'other') : null,
     };
   };
 
@@ -64,20 +72,22 @@ export function gardenChat(
   };
 
   // Settled once every program of the question has ended: with null when one has told an answer.
-  async function run(number: number, call: CodexCall): Promise<CodexFailure | null> {
+  async function run(call: CodexCall): Promise<CodexFailure | null> {
     try {
       mkdirSync(place, { recursive: true, mode: 0o700 });
       const failure = await askCodex(call);
       if (failure === null || !failure.isLost) {
         return failure;
       }
-      console.error(`Question ${number} of the chat has lost its conversation: ${failure.reason}`);
+      console.error(
+        `Question ${call.number} of the chat has lost its conversation: ${failure.details}`,
+      );
       if (performance.now() >= call.deadline) {
         return failure;
       }
       return await askCodex({ ...call, conversation: null });
     } catch (error) {
-      return { reason: String(error), isLost: false };
+      return { reason: 'other', details: String(error), isLost: false };
     }
   }
 
@@ -95,6 +105,7 @@ export function gardenChat(
       write(number, known);
     };
     const call: CodexCall = {
+      number,
       question,
       conversation,
       port,
@@ -110,13 +121,13 @@ export function gardenChat(
         waiting = null;
       },
     };
-    const failure = await run(number, call);
+    const failure = await run(call);
     // After an answer another question may be the one that waits.
     if (failure === null || closing.signal.aborted) {
       return;
     }
-    console.error(`Question ${number} of the chat has no answer: ${failure.reason}`);
-    learn({ failed: true });
+    console.error(`Question ${number} of the chat has no answer: ${failure.details}`);
+    learn({ failed: true, reason: failure.reason });
     waiting = null;
   }
 
@@ -146,6 +157,8 @@ export function gardenChat(
       lastProgram = lastProgram.then(() => answer(kept, conversation, port, deadline));
       return told(kept, firstAnswered);
     },
+
+    waiting: () => waiting,
 
     close(): void {
       closing.abort();

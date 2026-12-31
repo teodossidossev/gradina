@@ -8,7 +8,7 @@ import { provideLocationMocks } from '@angular/common/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import type { ChatQuestion } from '../../../shared/chat.ts';
+import type { ChatChange, ChatQuestion } from '../../../shared/chat.ts';
 import sample from '../../../samples/garden.json';
 import { routes } from '../app.routes';
 import { EVENT_SOURCE } from '../garden/garden-data';
@@ -26,20 +26,30 @@ const asked = (number: number, more: Partial<ChatQuestion> = {}): ChatQuestion =
   state: 'waiting',
   answer: null,
   newConversation: false,
+  changes: [],
+  reason: null,
   ...more,
 });
 const answered = (number: number, answer = `Отговор ${number}`, more: Partial<ChatQuestion> = {}) =>
   asked(number, { state: 'answered', answer, ...more });
+const changed = (number: number, undone = false): ChatChange => ({
+  number,
+  summary: `Промяна ${number}.`,
+  undone,
+});
 
 describe('ChatPage', () => {
   let http: HttpTestingController;
   let harness: RouterTestingHarness;
   let page: HTMLElement;
+  // The line on which the server tells of changes.
+  let line: EventTarget;
   // Where the page has scrolled to.
   let moves: unknown[];
 
   beforeEach(() => {
     vi.useFakeTimers();
+    line = new EventTarget();
     moves = [];
     // jsdom has no layout and so no such function.
     vi.spyOn(window, 'scrollTo').mockImplementation((...where: unknown[]) => {
@@ -53,8 +63,12 @@ describe('ChatPage', () => {
     vi.restoreAllMocks();
   });
 
-  // The garden answers here, and the conversation is still to be read.
-  async function openEmpty({ url = '/chat', hasGarden = true } = {}): Promise<void> {
+  // The garden answers here, unless the test does it, and the conversation is still to be read.
+  async function openEmpty({
+    url = '/chat',
+    hasGarden = true,
+    isAnswered = true,
+  } = {}): Promise<void> {
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(),
@@ -63,14 +77,16 @@ describe('ChatPage', () => {
         provideLocationMocks(),
         {
           provide: EVENT_SOURCE,
-          useValue: () => Object.assign(new EventTarget(), { close: () => undefined }),
+          useValue: () => Object.assign(line, { close: () => undefined }),
         },
       ],
     });
     http = TestBed.inject(HttpTestingController);
     harness = await RouterTestingHarness.create(url);
     page = harness.routeNativeElement as HTMLElement;
-    answerGarden(hasGarden);
+    if (isAnswered) {
+      answerGarden(hasGarden);
+    }
     await pass(0);
   }
 
@@ -79,10 +95,10 @@ describe('ChatPage', () => {
     await tell(questions, owner);
   }
 
-  function answerGarden(isThere: boolean): void {
+  function answerGarden(isThere: boolean, version = 1): void {
     const request = http.expectOne('/api/garden');
     if (isThere) {
-      request.flush({ garden: sample, version: 1, visitor: { name: 'Гост', owner: false } });
+      request.flush({ garden: sample, version, visitor: { name: 'Гост', owner: false } });
     } else {
       request.flush({ error: 'no_garden' }, { status: 404, statusText: 'No' });
     }
@@ -93,7 +109,14 @@ describe('ChatPage', () => {
     harness.detectChanges();
   }
 
-  const reading = (): TestRequest => http.expectOne({ method: 'GET', url: '/api/chat' });
+  // The one that is still wanted: a newer one takes the place of the one before it.
+  function reading(): TestRequest {
+    const wanted = http
+      .match({ method: 'GET', url: '/api/chat' })
+      .filter(({ cancelled }) => !cancelled);
+    expect(wanted).toHaveLength(1);
+    return wanted[0]!;
+  }
   const noReading = (): void => http.expectNone({ method: 'GET', url: '/api/chat' });
   const sending = (): TestRequest => http.expectOne({ method: 'POST', url: '/api/chat' });
 
@@ -122,6 +145,11 @@ describe('ChatPage', () => {
   const buttonOf = (name: string): HTMLButtonElement | undefined =>
     [...page.querySelectorAll('button')].find((button) => plain(button) === name);
   const refusals = (): string[] => textsOf('[role="alert"]');
+  // The changes of a question, each with what stands beside it.
+  const lines = (row = 0): string[] =>
+    [...rows()[row]!.querySelectorAll('.changes li')].map((change) =>
+      [...change.children].map(plain).join(' '),
+    );
 
   async function write(text: string): Promise<void> {
     field()!.value = text;
@@ -249,6 +277,7 @@ describe('ChatPage', () => {
       await refuse(sending(), 404, 'no_garden');
       answerGarden(false);
       await pass(0);
+      await tell([]);
       expect(field()).toBeNull();
       expect(words()).toContain(NO_GARDEN);
       expect(refusals()).toEqual([]);
@@ -552,6 +581,210 @@ describe('ChatPage', () => {
     });
   });
 
+  describe('the changes of a question', () => {
+    const undoing = (number: number): TestRequest =>
+      http.expectOne({ method: 'POST', url: `/api/changes/${number}/undo` });
+    const noUndoing = (): void =>
+      http.expectNone(({ method, url }) => method === 'POST' && url.endsWith('/undo'));
+    const buttons = (): HTMLButtonElement[] => [
+      ...page.querySelectorAll<HTMLButtonElement>('.changes button'),
+    ];
+
+    const TOO_LATE = 'След тази промяна същото е променяно пак, затова тя не може да се върне.';
+    const NOT_UNDONE = 'Не се върна. Опитай пак.';
+    const two = (isFirstUndone = false, isSecondUndone = false): ChatQuestion =>
+      answered(1, 'Готово.', { changes: [changed(4, isFirstUndone), changed(7, isSecondUndone)] });
+
+    async function pressUndo(index: number): Promise<void> {
+      buttons()[index]!.click();
+      await pass(0);
+    }
+
+    async function refuseUndo(number: number, text: string): Promise<void> {
+      undoing(number).flush({ error: 'refused', text }, { status: 409, statusText: 'No' });
+      await pass(0);
+    }
+
+    it('stand under it in their order, whatever has become of it', async () => {
+      const changes = [changed(4), changed(7)];
+      await open([
+        answered(1, 'Готово.', { changes }),
+        asked(2, { state: 'failed', changes: [changed(8)] }),
+        asked(3, { state: 'interrupted', changes: [changed(9)] }),
+        asked(4, { changes: [changed(10)] }),
+      ]);
+      expect(rows().map((_, row) => lines(row))).toEqual([
+        ['Промяна 4. Върни', 'Промяна 7. Върни'],
+        ['Промяна 8. Върни'],
+        ['Промяна 9. Върни'],
+        ['Промяна 10. Върни'],
+      ]);
+      const [answer, below] = [page.querySelector('.text')!, page.querySelector('.changes')!];
+      expect(answer.compareDocumentPosition(below)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+
+    it('are no list where there are none', async () => {
+      await open([answered(1)]);
+      expect(page.querySelector('.changes')).toBeNull();
+    });
+
+    it('each have a button that tells a screen reader which one it takes back', async () => {
+      await open([two()]);
+      expect(buttons().map((button) => button.getAttribute('aria-label'))).toEqual([
+        'Върни: Промяна 4.',
+        'Върни: Промяна 7.',
+      ]);
+    });
+
+    it('have no button for another visitor, who sees what is taken back', async () => {
+      await open([two(true)], false);
+      expect(lines()).toEqual(['Промяна 4. Върнато', 'Промяна 7.']);
+      expect(buttons()).toEqual([]);
+    });
+
+    it('have their button also when the garden itself was taken back', async () => {
+      await openEmpty({ hasGarden: false });
+      await tell([two()]);
+      expect(lines()).toEqual(['Промяна 4. Върни', 'Промяна 7. Върни']);
+    });
+
+    it('are taken back with one press, and „Върнато“ comes in the place of „Върни“', async () => {
+      await open([two()]);
+      buttons()[0]!.focus();
+      await pressUndo(0);
+      const request = undoing(4);
+      expect(request.request.body).toEqual({});
+      expect(buttons().map(({ disabled }) => disabled)).toEqual([true, false]);
+      // The keyboard stays at the change whose button goes away.
+      expect(plain(document.activeElement!)).toContain('Промяна 4.');
+      await pressUndo(0);
+      noUndoing();
+      noReading();
+
+      request.flush({ number: 8 });
+      await pass(0);
+      expect(lines()).toEqual(['Промяна 4. Върнато', 'Промяна 7. Върни']);
+      await tell([two(true)]);
+      expect(lines()).toEqual(['Промяна 4. Върнато', 'Промяна 7. Върни']);
+      expect(buttons()[0]!.disabled).toBe(false);
+      expect(refusals()).toEqual([]);
+    });
+
+    it('stay taken back when the reading after it fails', async () => {
+      await open([two()]);
+      await pressUndo(0);
+      undoing(4).flush({ number: 8 });
+      await pass(0);
+      await lose(reading());
+      expect(lines()).toEqual(['Промяна 4. Върнато', 'Промяна 7. Върни']);
+    });
+
+    it('say the refusal of the server beside their button, and keep it over the readings', async () => {
+      await open([two()]);
+      await pressUndo(0);
+      await refuseUndo(4, TOO_LATE);
+      expect(buttons()[0]!.disabled).toBe(false);
+      await tell([two()]);
+      const refused = [`Промяна 4. Върни ${TOO_LATE}`, 'Промяна 7. Върни'];
+      expect(lines()).toEqual(refused);
+      await becomeVisible();
+      await tell([two(), answered(2)]);
+      expect(lines()).toEqual(refused);
+    });
+
+    it('lose the text of a refusal at the next press', async () => {
+      await open([two()]);
+      await pressUndo(0);
+      await refuseUndo(4, TOO_LATE);
+      await tell([two()]);
+      await pressUndo(1);
+      expect(lines()[0]).toContain(TOO_LATE);
+      undoing(7).flush({ number: 8 });
+      await pass(0);
+      await tell([two(false, true)]);
+      expect(lines()).toEqual([`Промяна 4. Върни ${TOO_LATE}`, 'Промяна 7. Върнато']);
+
+      await pressUndo(0);
+      expect(lines()[0]).toBe('Промяна 4. Върни');
+      undoing(4).flush({ number: 9 });
+      await pass(0);
+      await tell([two(true, true)]);
+    });
+
+    it('lose the text of a refusal for good when the change is taken back elsewhere', async () => {
+      await open([two()]);
+      await pressUndo(0);
+      await refuseUndo(4, TOO_LATE);
+      await tell([two(true)]);
+      expect(lines()[0]).toBe('Промяна 4. Върнато');
+      // It is in force again after an undo of that undo.
+      await becomeVisible();
+      await tell([two()]);
+      expect(lines()[0]).toBe('Промяна 4. Върни');
+    });
+
+    for (const [failure, fail] of [
+      ['is lost', (request: TestRequest) => request.error(new ProgressEvent('error'))],
+      [
+        'is a refusal without a text',
+        (request: TestRequest) =>
+          request.flush({ error: 'not_found' }, { status: 404, statusText: 'No' }),
+      ],
+      [
+        'is no JSON',
+        (request: TestRequest) => request.flush('Bad gateway', { status: 502, statusText: 'No' }),
+      ],
+      ['does not come', () => vi.advanceTimersByTime(15_000)],
+    ] as const) {
+      it(`ask for another try when the answer ${failure}`, async () => {
+        await open([two()]);
+        await pressUndo(0);
+        fail(undoing(4));
+        await pass(0);
+        await tell([two()]);
+        expect(lines()).toEqual([`Промяна 4. Върни ${NOT_UNDONE}`, 'Промяна 7. Върни']);
+        expect(buttons()[0]!.disabled).toBe(false);
+      });
+    }
+
+    it('are taken back also when the answer was lost and the conversation says so', async () => {
+      await open([two()]);
+      await pressUndo(0);
+      await lose(undoing(4));
+      await tell([two(true)]);
+      expect(lines()).toEqual(['Промяна 4. Върнато', 'Промяна 7. Върни']);
+    });
+
+    it('are not read again when the page was left before the answer', async () => {
+      await open([two()]);
+      await pressUndo(0);
+      const request = undoing(4);
+      await TestBed.inject(Router).navigateByUrl('/notes');
+      request.flush({ number: 8 });
+      await pass(0);
+      noReading();
+    });
+  });
+
+  describe('a failure', () => {
+    const LOGIN =
+      'Входът на Codex е изтекъл. На компютъра, на който върви сайтът, отвори терминал и напиши codex login.';
+    for (const [reason, told] of [
+      ['missing', 'Програмата Codex липсва на компютъра, на който върви сайтът.'],
+      ['login', LOGIN],
+      ['limit', 'Лимитът на Codex свърши. Попитай пак, когато се поднови.'],
+      ['other', FAILED],
+    ] as const) {
+      it(`has the words of its reason, on the page and for a screen reader: ${reason}`, async () => {
+        await open([asked(1)]);
+        await pass(2000);
+        await tell([asked(1, { state: 'failed', reason })]);
+        expect(textsOf('p', rows()[0])).toEqual([`${told} Попитай пак`]);
+        expect(textsOf('.visually-hidden[role="status"]')).toEqual([told]);
+      });
+    }
+  });
+
   describe('a new conversation', () => {
     it('is told at its question, also without an older answer on the page', async () => {
       await open([
@@ -691,6 +924,30 @@ describe('ChatPage', () => {
       await pass(10_000);
       await becomeVisible();
       noReading();
+    });
+
+    it('come after a new version of the garden, and not after the same one', async () => {
+      await open([answered(1, 'Готово.', { changes: [changed(4)] })]);
+      line.dispatchEvent(new Event('change'));
+      answerGarden(true, 5);
+      await pass(0);
+      await tell([answered(1, 'Готово.', { changes: [changed(4, true)] })]);
+      expect(lines()).toEqual(['Промяна 4. Върнато']);
+
+      // As after a tick, which has no number.
+      line.dispatchEvent(new Event('change'));
+      answerGarden(true, 5);
+      await pass(0);
+      noReading();
+    });
+
+    it('come after the first garden too, which may be newer than the conversation', async () => {
+      await openEmpty({ isAnswered: false });
+      await tell([answered(1, 'Готово.', { changes: [changed(4)] })]);
+      answerGarden(true, 5);
+      await pass(0);
+      await tell([answered(1, 'Готово.', { changes: [changed(4, true)] })]);
+      expect(lines()).toEqual(['Промяна 4. Върнато']);
     });
 
     it('come when the page becomes visible again, and not when it is hidden', async () => {

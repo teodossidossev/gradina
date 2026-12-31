@@ -29,6 +29,8 @@ export interface ApiOptions {
 export interface GardenApi {
   // Answers every address under `/api/`, for a visitor whose host is known already.
   handle(request: IncomingMessage, response: ServerResponse, visitor: Visitor): Promise<void>;
+  // The number of the question of the chat that waits for its answer, or null.
+  waitingQuestion(): number | null;
   // Ends the open lines of `/api/events` and the assistant that is answering.
   close(): void;
 }
@@ -361,7 +363,7 @@ export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): Gar
     chat?.close();
   }
 
-  return { handle, close };
+  return { handle, waitingQuestion: () => chat?.waiting() ?? null, close };
 }
 
 // Answers as soon as the question is kept. The page asks for the answer later.

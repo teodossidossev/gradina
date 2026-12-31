@@ -18,10 +18,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { ChatQuestion, Conversation } from '../shared/chat.ts';
 import type { Garden } from '../shared/garden.ts';
 import type { ChatOptions } from './chat.ts';
-import type { LeftBehind, Start } from './fake-codex.ts';
+import type { Called, LeftBehind, Start } from './fake-codex.ts';
 import { siteServer } from './http.ts';
 import { openStore, type QuestionChange, type Store } from './store.ts';
 
@@ -163,12 +164,12 @@ async function askToTheEnd(question: string): Promise<ChatQuestion> {
   });
 }
 
-const entries = (): (Start | LeftBehind)[] =>
+const entries = (): (Start | LeftBehind | Called)[] =>
   existsSync(journal)
     ? readFileSync(journal, 'utf8')
         .split('\n')
         .slice(0, -1)
-        .map((line) => JSON.parse(line) as Start | LeftBehind)
+        .map((line) => JSON.parse(line) as Start | LeftBehind | Called)
     : [];
 const starts = (): Start[] => entries().filter((entry) => 'args' in entry);
 const lastStart = (): Start => starts().at(-1) ?? assert.fail('it was never started');
@@ -207,6 +208,8 @@ test('a question is answered at once as waiting, and later the conversation has 
     state: 'waiting',
     answer: null,
     newConversation: false,
+    changes: [],
+    reason: null,
   });
   const answered = await until(async () => {
     const asked = await newest();
@@ -235,27 +238,37 @@ test('the second question goes on with the conversation, also after the site was
 test('the program is started with the settings of the site alone, and only its last words are of the question', async () => {
   await askToTheEnd('--help $(id) "Кога"\n\nсадя?');
   await askToTheEnd('А после?');
-  const settings = [
-    '--ignore-user-config --ignore-rules --skip-git-repo-check --web-search live --effort low',
-    '-m gpt-6.2-sol --json',
-    `-c mcp_servers.gradina.url="http://127.0.0.1:${port()}/mcp"`,
-    '-c mcp_servers.gradina.required=true',
-    '-c mcp_servers.gradina.default_tools_approval_mode="approve"',
-    '-c approval_policy="never" -c sandbox_mode="read-only"',
-    '--disable shell_tool --disable unified_exec --disable apps --disable plugins',
-    '--disable remote_plugin --disable browser_use --disable browser_use_external',
-    '--disable in_app_browser --disable computer_use --disable image_generation',
-    '--disable multi_agent --disable goals --disable hooks --disable fast_mode',
-    '--disable ultrafast_mode --disable sleep_tool --disable tool_suggest',
-    '--disable workspace_dependencies',
-  ]
-    .join(' ')
-    .split(' ');
+  const settingsOf = (number: number): string[] =>
+    [
+      '--ignore-user-config --ignore-rules --skip-git-repo-check --web-search live --effort low',
+      '-m gpt-6.2-sol --json',
+      `-c mcp_servers.gradina.url="http://127.0.0.1:${port()}/mcp?chat=${number}"`,
+      '-c mcp_servers.gradina.required=true',
+      '-c mcp_servers.gradina.default_tools_approval_mode="approve"',
+      '-c approval_policy="never" -c sandbox_mode="read-only"',
+      '--disable shell_tool --disable unified_exec --disable apps --disable plugins',
+      '--disable remote_plugin --disable browser_use --disable browser_use_external',
+      '--disable in_app_browser --disable computer_use --disable image_generation',
+      '--disable multi_agent --disable goals --disable hooks --disable fast_mode',
+      '--disable ultrafast_mode --disable sleep_tool --disable tool_suggest',
+      '--disable workspace_dependencies',
+    ]
+      .join(' ')
+      .split(' ');
   const [first, second] = starts() as [Start, Start];
-  assert.deepEqual(first.args.slice(0, -1), ['exec', ...settings]);
+  assert.deepEqual(first.args.slice(0, -1), ['exec', ...settingsOf(1)]);
   assert.equal(askedIn(first), '--help $(id) "Кога"\n\nсадя?');
   assert.match(first.args.at(-1) ?? '', /^You answer the owner/);
-  assert.deepEqual(second.args.slice(0, -2), ['exec', 'resume', ...settings]);
+  assert.deepEqual(second.args.slice(0, -2), ['exec', 'resume', ...settingsOf(2)]);
+});
+
+test('the program learns that the page has a button for each change, and that its number is not told', async () => {
+  await askToTheEnd('Кога садя?');
+  const guide = (lastStart().args.at(-1) ?? '').split('\n\n')[0];
+  assert.match(
+    String(guide),
+    /shows each change .* button that takes it back.* do not tell its number/,
+  );
 });
 
 test('the program runs in a folder of its own, beside Node, without input and without keys', async (t) => {
@@ -394,7 +407,8 @@ for (const [question, reason] of [
 
 test('a program that is missing is a failed question', async () => {
   await reopenSite({ command: [join(parent, 'no-such-program')] });
-  assert.equal((await askToTheEnd('Кога садя?')).state, 'failed');
+  const { state, reason } = await askToTheEnd('Кога садя?');
+  assert.deepEqual([state, reason], ['failed', 'missing']);
   assert.equal((await askToTheEnd('А после?')).state, 'failed');
 });
 
@@ -717,6 +731,158 @@ test('an answer that cannot be written leaves an interrupted question, and the n
   assert.equal((await askToTheEnd('Кога садя?')).state, 'interrupted');
   inFile('DROP TRIGGER refused');
   assert.equal((await askToTheEnd('А после?')).state, 'answered');
+});
+
+const called = (): Called[] => entries().filter((entry): entry is Called => 'tool' in entry);
+
+const nameOfGarden = (): string | undefined => store.read().garden?.name;
+
+async function undoOverApi(number: number): Promise<void> {
+  const answer = await fetch(`http://127.0.0.1:${port()}/api/changes/${number}/undo`, {
+    method: 'POST',
+    headers: JSON_BODY,
+    body: '{}',
+  });
+  assert.equal(answer.status, 200, await answer.text());
+}
+
+// Changes the name of the garden over `/mcp` with this in the place of the number of a question.
+async function renameFor(chat: string, name: string): Promise<void> {
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  const address = `http://127.0.0.1:${port()}/mcp?chat=${chat}`;
+  await client.connect(new StreamableHTTPClientTransport(new URL(address)));
+  const operations = [{ do: 'garden', fields: { name } }];
+  const { isError } = await client.callTool({
+    name: 'change_garden',
+    arguments: { summary: `Името е ${name}.`, operations },
+  });
+  await client.close();
+  assert.notEqual(isError, true);
+  assert.equal(nameOfGarden(), name);
+}
+
+const changesTold = async (): Promise<unknown[]> =>
+  (await read()).questions.map(({ changes }) => changes.map(({ number }) => number));
+
+test('a question tells the changes that were made for it, and which of them is taken back', async () => {
+  const { state, changes } = await askToTheEnd('[change-twice]');
+  assert.equal(state, 'answered');
+  const first = { number: 2, summary: 'Ново име.', undone: false };
+  const second = { number: 3, summary: 'Друго име.', undone: false };
+  assert.deepEqual(changes, [first, second]);
+
+  await undoOverApi(3);
+  assert.deepEqual((await newest()).changes, [first, { ...second, undone: true }]);
+  assert.deepEqual((await read(GUEST)).questions, (await read(OWNER)).questions);
+  // The undo of that undo puts the change in force again.
+  await undoOverApi(4);
+  assert.deepEqual((await newest()).changes, [first, second]);
+});
+
+test('a change that takes another one back stands under the question that led to it', async () => {
+  await askToTheEnd('[change]');
+  await askToTheEnd('[undo] 2');
+  const [asked, takenBack] = (await read()).questions;
+  assert.deepEqual(asked?.changes, [{ number: 2, summary: 'Ново име.', undone: true }]);
+  assert.deepEqual(takenBack?.changes, [
+    { number: 3, summary: 'Върната е промяна 2.', undone: false },
+  ]);
+});
+
+for (const [words, question, tool, isRefused] of [
+  ['trial', '[try]', 'change_garden', false],
+  ['refused change', '[refused]', 'change_garden', true],
+  ['tick', '[tick]', 'tick_work', false],
+] as const) {
+  test(`a ${words} leaves nothing under its question`, async () => {
+    const { state, changes } = await askToTheEnd(question);
+    assert.deepEqual([state, changes], ['answered', []]);
+    assert.deepEqual(called(), [{ tool, isRefused }]);
+    assert.equal(store.read().ticks.length, tool === 'tick_work' ? 1 : 0);
+  });
+}
+
+test('a change stands under its question also when that one fails after it', async () => {
+  const { state, reason, changes } = await askToTheEnd('[change-failed]');
+  assert.deepEqual([state, reason], ['failed', 'other']);
+  assert.deepEqual(changes, [{ number: 2, summary: 'Ново име.', undone: false }]);
+});
+
+test('a change stands under its question while that one waits and after it was interrupted', async () => {
+  await ask('[change-hang]');
+  const waiting = await until(async () => {
+    const asked = await newest();
+    return asked.changes.length > 0 ? asked : undefined;
+  });
+  assert.equal(waiting.state, 'waiting');
+  await reopenSite();
+  const interrupted = await newest();
+  assert.equal(interrupted.state, 'interrupted');
+  assert.deepEqual(interrupted.changes, waiting.changes);
+});
+
+test('a change for a question that has its answer stands under no question while the next one waits', async () => {
+  await askToTheEnd('Кога садя?');
+  await ask('[hang]');
+  await renameFor('1', 'Късна градина');
+  assert.deepEqual(await changesTold(), [[], []]);
+  await renameFor('2', 'Навременна градина');
+  assert.deepEqual(await changesTold(), [[], [3]]);
+});
+
+test('a change for an interrupted question stands under no question', async () => {
+  await ask('[hang]');
+  await reopenSite();
+  await renameFor('1', 'Късна градина');
+  assert.deepEqual(await changesTold(), [[]]);
+});
+
+test('a change stands under a question only for its exact number', async () => {
+  await ask('[hang]');
+  for (const [index, chat] of [
+    '',
+    '0',
+    '-1',
+    '2',
+    '01',
+    '%201',
+    '1.0',
+    '1e0',
+    '1.0000000000000000001',
+    '0.99999999999999999999',
+    'NaN',
+    'Infinity',
+  ].entries()) {
+    await renameFor(chat, `Градина ${index}`);
+    assert.deepEqual(await changesTold(), [[]], chat);
+  }
+});
+
+for (const [reason, question] of [
+  ['login', '[login]'],
+  ['login', '[turn-failed] Please LOG IN AGAIN.'],
+  ['login', '[turn-failed] Your session has ended. Sign in again.'],
+  ['login', '[turn-failed] unexpected status 401 Unauthorized'],
+  // The first that fits.
+  ['login', '[turn-failed] Usage limit unknown: 401 Unauthorized'],
+  ['limit', '[limit]'],
+  ['limit', '[turn-failed] USAGE LIMIT reached'],
+  ['other', '[turn-failed]'],
+  // What the owner has asked is not what the program says.
+  ['other', '[no-turn] Кога свършва usage limit?'],
+  ['other', 'usage\0limit, usage limit'],
+] as const) {
+  test(`a failed question tells the reason ${reason}: ${JSON.stringify(question)}`, async () => {
+    const { state, reason: told } = await askToTheEnd(question);
+    assert.deepEqual([state, told], ['failed', reason]);
+  });
+}
+
+test('a failure from before the reasons were kept is told as any other', async () => {
+  keep('Кога садя?', { failed: true });
+  inFile("UPDATE questions SET json = json_remove(json, '$.reason', '$.changes') RETURNING number");
+  const { state, reason, changes } = await newest();
+  assert.deepEqual([state, reason, changes], ['failed', 'other', []]);
 });
 
 test('another program that opens the file changes nothing of a question that waits', async () => {

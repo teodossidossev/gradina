@@ -284,9 +284,13 @@ systemctl --user restart gradina
 - One question is answered at a time, within 3 minutes. The page may be closed meanwhile.
 - The assistant has the instruction to tell you about a large change first and to make it only after you
   have written „да“. Nothing in the site enforces that, but every change can be taken back.
+- Under each question stand the changes that the assistant has made for it, also when no answer came. An
+  owner takes one back with „Върни“.
 - The service may write to its data, its copies and `~/.codex`, where Codex has its login and its
   conversations. When `~/.codex` was missing at the start of the service, restart it after the login.
-- When a question gets no answer, `journalctl --user -u gradina` tells why.
+- When the page says that the login of Codex has ended, run `codex login` on the computer of the site and
+  ask again. When the allowance of your plan has ended, ask again once it is renewed. For every other
+  question without an answer `journalctl --user -u gradina` tells why.
 
 ## Work on it
 

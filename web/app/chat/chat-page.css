@@ -53,6 +53,21 @@ app-chat-page .soft button {
   color: var(--ink);
 }
 
+/* What the assistant has changed in the garden for the question above. */
+app-chat-page .changes {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-3);
+  border-left: var(--line-medium) solid var(--line);
+  list-style: none;
+}
+
+app-chat-page .changes span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 app-chat-page .refused {
   color: var(--refused);
 }

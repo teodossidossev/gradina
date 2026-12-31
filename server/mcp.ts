@@ -22,7 +22,14 @@ import {
   type Work,
 } from '../shared/works.ts';
 import { readBody, sendJson, today } from './api.ts';
-import { StoreError, unknownWork, type Operation, type Store, type Who } from './store.ts';
+import {
+  StoreError,
+  unknownWork,
+  type Actor,
+  type Operation,
+  type Store,
+  type Who,
+} from './store.ts';
 import { isOwnOrigin, type Visitor } from './visitor.ts';
 
 export interface GardenMcp {
@@ -195,12 +202,35 @@ function operationSchema(): Record<string, unknown> {
   return { ...z.toJSONSchema(operation, { io: 'input' }), $schema: undefined };
 }
 
-export function gardenMcp({ store }: { store: Store }): GardenMcp {
+export interface McpOptions {
+  store: Store;
+  // The number of the question of the chat that waits for its answer now, or null.
+  waitingQuestion: () => number | null;
+}
+
+// What the library hands on from the request to its server.
+interface Asker {
+  who: Who;
+  // The question of the chat for which the assistant works, as its address tells it, or null. It says
+  // only where a change is shown and gives no right.
+  question: number | null;
+}
+
+export function gardenMcp({ store, waitingQuestion }: McpOptions): GardenMcp {
   const onerror = (error: Error): void => console.error(error);
   const answer = toNodeHandler(
-    createMcpHandler(({ authInfo }) => serverFor(store, authInfo?.extra?.['who'] as Who), {
-      onerror,
-    }),
+    createMcpHandler(
+      ({ authInfo }) => {
+        const { who, question } = authInfo?.extra?.['asker'] as Asker;
+        // Asked anew for every change, because the question may have ended since the request came.
+        const actor = (): Actor => {
+          const isWaiting = question !== null && question === waitingQuestion();
+          return { who, via: 'mcp', ...(isWaiting && { question }) };
+        };
+        return serverFor(store, actor);
+      },
+      { onerror },
+    ),
     { onerror },
   );
 
@@ -221,7 +251,7 @@ export function gardenMcp({ store }: { store: Store }): GardenMcp {
       return;
     }
     const { login, name } = visitor;
-    const who: Who = { login, name };
+    const asker: Asker = { who: { login, name }, question: questionIn(request.url) };
     response.setHeader('cache-control', 'no-store');
     await answer(
       {
@@ -229,7 +259,7 @@ export function gardenMcp({ store }: { store: Store }): GardenMcp {
         url: '/mcp',
         headers,
         // The way of the library to hand on who asks. There is no token here.
-        auth: { token: '', clientId: login ?? '', scopes: [], extra: { who } },
+        auth: { token: '', clientId: login ?? '', scopes: [], extra: { asker } },
         async *[Symbol.asyncIterator]() {
           yield body;
         },
@@ -241,8 +271,14 @@ export function gardenMcp({ store }: { store: Store }): GardenMcp {
   return { handle };
 }
 
+// The number of `/mcp?chat=12`, or null.
+function questionIn(url = ''): number | null {
+  const chat = URL.parse(url, 'http://localhost')?.searchParams.get('chat') ?? '';
+  return /^[1-9]\d*$/.test(chat) ? Number(chat) : null;
+}
+
 // One for each request, because there are no sessions.
-function serverFor(store: Store, who: Who): McpServer {
+function serverFor(store: Store, actor: () => Actor): McpServer {
   const server = new McpServer(
     { name: 'gradina', version: '1.0.0' },
     // The tools never change, so no client keeps a line open that would hold up the end of the site.
@@ -297,7 +333,7 @@ function serverFor(store: Store, who: Who): McpServer {
         store.untick(id);
         return { ...entry, tick: null };
       }
-      const tick = store.tick(id, day ?? today(), who);
+      const tick = store.tick(id, day ?? today(), actor().who);
       return { ...entry, tick: { day: tick.day, who: tick.who } };
     },
   });
@@ -335,7 +371,7 @@ function serverFor(store: Store, who: Who): McpServer {
         const { touched, remarks } = store.try(ops);
         return { touched, ...withRemarks(remarks) };
       }
-      const { change, touched, remarks } = store.change(ops, { who, via: 'mcp', summary });
+      const { change, touched, remarks } = store.change(ops, { ...actor(), summary });
       return { number: change.number, touched, ...withRemarks(remarks) };
     },
     help: helpWithIds,
@@ -357,7 +393,7 @@ function serverFor(store: Store, who: Who): McpServer {
     input: undoInput,
     annotations: WRITES,
     work: ({ number }) => {
-      const { change, remarks } = store.undo(number, { who, via: 'mcp' });
+      const { change, remarks } = store.undo(number, actor());
       return { change, ...withRemarks(remarks) };
     },
   });
