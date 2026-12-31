@@ -9,11 +9,18 @@ import {
   type ToolAnnotations,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { addDays, daysBetween, type Day } from '../shared/day.ts';
+import { daysBetween, type Day } from '../shared/day.ts';
 import { day, gardenSchema, type Garden, type Planting } from '../shared/garden.ts';
 import { LISTS, type Finding, type List } from '../shared/rules.ts';
 import { countOf, pickedBetween, stageOn } from '../shared/season.ts';
-import { workOf, worksBetween, type Tick, type Work } from '../shared/works.ts';
+import {
+  DAYS_LATE,
+  lateWorks,
+  workOf,
+  worksBetween,
+  type Tick,
+  type Work,
+} from '../shared/works.ts';
 import { readBody, sendJson, today } from './api.ts';
 import { StoreError, unknownWork, type Operation, type Store, type Who } from './store.ts';
 import { isOwnOrigin, type Visitor } from './visitor.ts';
@@ -24,7 +31,6 @@ export interface GardenMcp {
 }
 
 const MOST_DAYS = 92;
-const DAYS_LATE = 60;
 const MOST_OPERATIONS = 200;
 const MOST_CHANGES = 100;
 // Of each list that is read and of the remarks, which grow with the garden, its years and the pairs
@@ -549,9 +555,10 @@ function daysOf(
       ...planting.harvest,
     })),
     chores: entriesOf(works.filter(({ chore }) => chore !== null)),
-    late: worksBetween(garden, addDays(from, -DAYS_LATE), addDays(from, -1))
-      .filter(({ id, until }) => until < from && !tickOf.has(id))
-      .map((work) => ({ ...entryOf(garden, work), until: work.until })),
+    late: lateWorks(garden, ticks, from).map((work) => ({
+      ...entryOf(garden, work),
+      until: work.until,
+    })),
   };
 }
 

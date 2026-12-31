@@ -1,0 +1,58 @@
+<ul>
+  @for (row of rows(); track row.id) {
+    <li [class.same-day]="row.dayIsAbove" [class.done]="row.done !== null">
+      <span class="when" [class.visually-hidden]="row.dayIsAbove" [id]="'when-' + row.id">{{
+        row.when
+      }}</span>
+      <input
+        #box
+        type="checkbox"
+        [id]="'box-' + row.id"
+        [attr.aria-describedby]="'when-' + row.id + ' state-' + row.id"
+        (change)="toggle(row.id, $event)"
+      />
+      <div class="work">
+        <label [attr.for]="'box-' + row.id" [id]="'words-' + row.id"
+          ><strong>{{ row.what }}</strong> {{ row.about }}</label
+        >
+        <div class="below">
+          <p class="places">
+            @for (place of row.places; track $index) {
+              <span>{{ place.before }}</span>
+              @if (bedsOnPage()) {
+                <a class="link" [href]="place.address" (click)="choose($event, place.at)">{{
+                  place.name
+                }}</a>
+              } @else {
+                <a class="link" routerLink="/" [queryParams]="place.at">{{ place.name }}</a>
+              }
+            } @empty {
+              цялата градина
+            }
+          </p>
+          @if (row.note) {
+            <button
+              type="button"
+              class="link"
+              [attr.aria-expanded]="row.isOpen"
+              [attr.aria-controls]="row.isOpen ? 'note-' + row.id : null"
+              [attr.aria-describedby]="'words-' + row.id"
+              (click)="toggleNote(row.id)"
+            >
+              Как?
+            </button>
+          }
+        </div>
+      </div>
+      @if (row.isOpen) {
+        <p class="note" [id]="'note-' + row.id">{{ row.note }}</p>
+      }
+      <div class="answer">
+        <p class="state" [id]="'state-' + row.id">{{ row.done }}</p>
+        @if (row.isRefused) {
+          <p class="refused" role="alert">Не се записа. Опитай пак.</p>
+        }
+      </div>
+    </li>
+  }
+</ul>

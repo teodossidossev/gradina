@@ -14,6 +14,12 @@ import { RouterLink } from '@angular/router';
         >Карта</a
       >
       <a
+        routerLink="/calendar"
+        [queryParams]="position()"
+        [attr.aria-current]="page() === 'calendar' ? 'page' : null"
+        >Календар</a
+      >
+      <a
         routerLink="/notes"
         [queryParams]="position()"
         [attr.aria-current]="page() === 'notes' ? 'page' : null"
@@ -45,7 +51,7 @@ import { RouterLink } from '@angular/router';
       color: var(--ink);
     }
 
-    /* Not bolder than the other one, because then the row would move from page to page. */
+    /* Not bolder than the others, because then the row would move from page to page. */
     a[aria-current] {
       border-bottom-color: var(--nav-mark);
       color: var(--ink);
@@ -53,8 +59,8 @@ import { RouterLink } from '@angular/router';
   `,
 })
 export class SiteNav {
-  readonly page = input.required<'map' | 'notes'>();
-  // Where the reader stands on the map, which every link keeps. Null for what is not chosen.
+  readonly page = input.required<'map' | 'calendar' | 'notes'>();
+  // The day and the bed of the map, which every link keeps. Null for what is not chosen.
   readonly day = input<string | null>(null);
   readonly bed = input<string | null>(null);
 

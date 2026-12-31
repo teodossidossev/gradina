@@ -1,60 +1,19 @@
-<app-site-nav page="map" [day]="shownDay()" [bed]="bed()" />
+<app-site-nav page="map" [day]="place.shownDay()" [bed]="place.bed()" />
 
-<header #top class="top">
-  <div class="line">
-    <!-- The list of the years shows the year when there is one, and the heading still says it. -->
-    <div class="title">
-      <h1>
-        @if (garden(); as garden) {
-          {{ garden.name }}
-          <span [class.visually-hidden]="years().length > 1">{{ year() }}</span>
-        } @else {
-          Градина
-        }
-      </h1>
-      @if (years().length > 1) {
-        <select aria-label="Година" (change)="chooseYear($event)">
-          @for (one of years(); track one) {
-            <option [value]="one" [selected]="one === year()">{{ one }}</option>
-          }
-        </select>
-      }
-    </div>
-    @if (garden()) {
-      <p class="day">
-        <span class="date">{{ dayWords() }}</span>
-        <span class="weekday">{{ weekday() }}</span>
-      </p>
-      <!-- The signs of the small buttons say nothing to a screen reader, so it gets the words. -->
-      <div class="buttons">
-        <button type="button" (click)="step(-1)">
-          <span class="wide">‹ Седмица</span>
-          <span class="small" aria-hidden="true">‹</span>
-          <span class="small visually-hidden">Седмица назад</span>
-        </button>
-        <button type="button" (click)="chooseToday()">Днес</button>
-        <button type="button" (click)="step(1)">
-          <span class="wide">Седмица ›</span>
-          <span class="small" aria-hidden="true">›</span>
-          <span class="small visually-hidden">Седмица напред</span>
-        </button>
-        <button type="button" class="play" (click)="togglePlay()">
-          <span class="wide">{{ playing() ? 'Спри' : 'Пусни годината' }}</span>
-          <span class="small" aria-hidden="true">{{ playing() ? '■' : '▶' }}</span>
-          <span class="small visually-hidden">{{ playing() ? 'Спри' : 'Пусни годината' }}</span>
-        </button>
-      </div>
-    }
-  </div>
-  @if (garden(); as garden) {
-    <app-year-strip
-      [garden]="garden"
-      [day]="day()"
-      [today]="today()"
-      (dayChange)="chooseDay($event)"
-    />
-  }
-</header>
+<app-day-bar
+  [garden]="garden()"
+  [day]="day()"
+  [today]="place.today()"
+  (dayChange)="place.chooseDay($event)"
+  (todayAsked)="place.chooseToday()"
+  (heightChange)="topHeight.set($event)"
+>
+  <button type="button" class="play" (click)="togglePlay()">
+    <span class="wide">{{ playing() ? 'Спри' : 'Пусни годината' }}</span>
+    <span class="small" aria-hidden="true">{{ playing() ? '■' : '▶' }}</span>
+    <span class="small visually-hidden">{{ playing() ? 'Спри' : 'Пусни годината' }}</span>
+  </button>
+</app-day-bar>
 
 <div class="content">
   <div role="status">
@@ -91,8 +50,8 @@
           <app-garden-map
             [garden]="garden"
             [day]="day()"
-            [chosen]="bed()"
-            (chosenChange)="chooseBed($event)"
+            [chosen]="place.bed()"
+            (chosenChange)="place.chooseBed($event)"
           />
         </div>
         <ul class="card legend" aria-label="Цветовете">
@@ -104,9 +63,24 @@
       </div>
       <div class="cards">
         @if (chosenBed(); as bed) {
-          <app-bed-card [garden]="garden" [bed]="bed" [day]="day()" (closed)="chooseBed(null)" />
+          <app-bed-card
+            [garden]="garden"
+            [bed]="bed"
+            [day]="day()"
+            (closed)="place.chooseBed(null)"
+          />
         }
-        <app-week-cards [garden]="garden" [day]="day()" (bedChosen)="chooseBedInCard($event)" />
+        <app-week-cards
+          [garden]="garden"
+          [day]="day()"
+          [today]="place.today()"
+          [works]="works()"
+          [ticks]="pageTicks.all()"
+          [refused]="pageTicks.refused()"
+          (tickChange)="pageTicks.change($event)"
+          (bedChosen)="chooseBedInCard($event)"
+          (workBedChosen)="chooseBedOfWork($event)"
+        />
       </div>
     </div>
   }

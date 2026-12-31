@@ -1,0 +1,81 @@
+<app-site-nav page="calendar" [day]="place.shownDay()" [bed]="place.bed()" />
+
+<app-day-bar
+  [garden]="garden()"
+  [day]="day()"
+  [today]="place.today()"
+  (dayChange)="chooseDay($event)"
+  (todayAsked)="chooseToday()"
+  (heightChange)="topHeight.set($event)"
+/>
+
+<div class="content">
+  <div role="status">
+    @switch (state()) {
+      @case ('loading') {
+        <p>Зареждам градината…</p>
+      }
+      @case ('absent') {
+        <p>Тук още няма градина.</p>
+        <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+      }
+      @case ('failed') {
+        <p class="failed">
+          Градината не се зареди.
+          <button type="button" (click)="readAgain()">Опитай пак</button>
+        </p>
+      }
+    }
+  </div>
+
+  @if (garden(); as garden) {
+    @if (late().length > 0) {
+      <section class="part late" aria-labelledby="late-heading">
+        <h2 id="late-heading">Закъсняло</h2>
+        <div class="card">
+          <app-work-list
+            [garden]="garden"
+            [works]="late()"
+            [ticks]="pageTicks.all()"
+            [refused]="pageTicks.refused()"
+            [year]="year()"
+            [(open)]="openNotes"
+            (tickChange)="pageTicks.change($event)"
+          />
+        </div>
+      </section>
+    }
+    @for (month of months(); track month.name) {
+      <section class="part" [attr.aria-labelledby]="'month-' + $index">
+        <h2 [id]="'month-' + $index">{{ month.name }}</h2>
+        <div class="weeks">
+          @for (part of month.parts; track part.key) {
+            @if (part.works === null) {
+              <p class="nothing">{{ part.words }}</p>
+            } @else {
+              <div class="card week">
+                <h3>{{ part.words }}</h3>
+                <app-work-list
+                  [garden]="garden"
+                  [works]="part.works"
+                  [ticks]="pageTicks.all()"
+                  [refused]="pageTicks.refused()"
+                  [year]="year()"
+                  [week]="part.whole"
+                  [(open)]="openNotes"
+                  (tickChange)="pageTicks.change($event)"
+                />
+              </div>
+            }
+          }
+        </div>
+      </section>
+    }
+    <p class="end">
+      Край на {{ year() }}.
+      @if (nextYear(); as next) {
+        <button type="button" (click)="chooseYear(next)">{{ next }} ›</button>
+      }
+    </p>
+  }
+</div>

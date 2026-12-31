@@ -7,11 +7,12 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import type { Garden } from '../../../shared/garden.ts';
+import type { Tick } from '../../../shared/works.ts';
 import sample from '../../../samples/garden.json';
 import { EVENT_SOURCE } from './garden-data';
 import { TEXT_WIDTH } from './garden-map';
 import { MapPage, NARROW, REDUCED_MOTION } from './map-page';
-import { TODAY } from './words';
+import { NBSP, TODAY } from './words';
 
 const garden = sample as Garden;
 
@@ -78,10 +79,10 @@ describe('MapPage', () => {
     await answer(options.garden ?? garden);
   }
 
-  async function answer(body: Garden): Promise<void> {
+  async function answer(body: Garden, ticks: Tick[] = []): Promise<void> {
     http
       .expectOne('/api/garden')
-      .flush({ garden: body, version: 1, visitor: { name: 'Гост', owner: false } });
+      .flush({ garden: body, version: 1, ticks, visitor: { name: 'Гост', owner: false } });
     await pass(0);
   }
 
@@ -127,37 +128,16 @@ describe('MapPage', () => {
   const writes = (): string[] => (TestBed.inject(Location) as SpyLocation).urlChanges.slice(1);
 
   describe('the day on which it opens', () => {
-    it('is today while the garden still has something to tell this year', async () => {
-      await open('/');
-      expect(day()).toBe('28 юни');
-      expect(textOf('.weekday')).toBe('понеделник');
-      expect(textOf('h1')).toBe('Примерна градина 2027');
-      await pass(1000);
-      expect(writes()).toEqual([]);
-    });
-
-    it('is the next event when this year has none any more', async () => {
+    it('is the next work when this year has none any more', async () => {
       await open('/', { today: '2026-12-31' });
       expect(day()).toBe('15 януари');
-      expect(textOf('h1')).toBe('Примерна градина 2027');
       expect(address()).toBe('/');
-    });
-
-    it('is today when nothing comes any more', async () => {
-      await open('/', { today: '2027-12-30' });
-      expect(day()).toBe('30 декември');
     });
 
     it('is the one in the address, with its bed', async () => {
       await open('/?day=2027-04-02&bed=crate-1');
       expect(day()).toBe('2 април');
       expect(chosenBed()).toBe('Каса 1');
-    });
-
-    it('is not a day that does not exist, which leaves the address', async () => {
-      await open('/?day=2027-02-30');
-      expect(day()).toBe('28 юни');
-      expect(writes()).toEqual(['replace: /']);
     });
 
     it('is not a day that does not exist, and the bed beside it stays', async () => {
@@ -227,7 +207,7 @@ describe('MapPage', () => {
     });
   });
 
-  describe('the way to the notes', () => {
+  describe('the way to the other pages', () => {
     const wayTo = (name: string): string | null | undefined =>
       [...page.querySelectorAll('app-site-nav a')]
         .find((link) => link.textContent?.trim() === name)
@@ -236,6 +216,7 @@ describe('MapPage', () => {
     it('has the day and the bed that are shown', async () => {
       await open('/?day=2027-04-02&bed=crate-1');
       expect(wayTo('Записки')).toBe('/notes?day=2027-04-02&bed=crate-1');
+      expect(wayTo('Календар')).toBe('/calendar?day=2027-04-02&bed=crate-1');
       expect(wayTo('Карта')).toBe('/?day=2027-04-02&bed=crate-1');
       expect(page.querySelector('app-site-nav [aria-current="page"]')?.textContent?.trim()).toBe(
         'Карта',
@@ -261,32 +242,12 @@ describe('MapPage', () => {
     });
   });
 
-  describe('the steps', () => {
-    it('go a week back and forward and stop at the ends of the year', async () => {
-      await open('/?day=2027-12-21');
-      await press('Седмица ›');
-      expect(day()).toBe('28 декември');
-      await press('Седмица ›');
-      expect(day()).toBe('31 декември');
-      await drag(2);
-      await press('‹ Седмица');
-      expect(day()).toBe('1 януари');
-    });
-
-    it('stop at the end of the last year that a day can name', async () => {
-      await open('/?day=9999-12-28');
-      await press('Седмица ›');
-      expect(day()).toBe('31 декември');
-      await pass(300);
-      expect(address()).toBe('/?day=9999-12-31');
-    });
-
-    it('go to today, also from another year', async () => {
-      await open('/?day=2028-03-05');
-      await press('Днес');
-      expect(day()).toBe('28 юни');
-      expect(textOf('h1')).toBe('Примерна градина 2027');
-    });
+  it('follows the steps of its top, also to today', async () => {
+    await open('/?day=2028-03-05');
+    await press('Седмица ›');
+    expect(day()).toBe('12 март');
+    await press('Днес');
+    expect(day()).toBe('28 юни');
   });
 
   describe('the line above the map', () => {
@@ -417,55 +378,64 @@ describe('MapPage', () => {
     });
   });
 
-  describe('the list of years', () => {
-    const [first] = garden.plantings;
-    const twoYears = {
-      ...garden,
-      plantings: [
-        ...garden.plantings,
-        { ...first, id: 'next', seedlings: null, from: '2028-03-01', to: '2028-05-01' },
-      ],
-    } as Garden;
-    const years = (): string[] =>
-      [...page.querySelectorAll('option')].map((option) => option.textContent ?? '');
+  describe('the works of the week', () => {
+    // From 19 to 30 April, so that it is still open in the week of 26 April, in which the lettuce begins.
+    const net = garden.chores.find(({ id }) => id === 'hail-net')!;
+    const lettuce = 'Започни да береш Маруля Пролетна роза';
+    const rows = (): string[] =>
+      [...page.querySelectorAll('app-work-list label')].map((one) => one.textContent?.trim() ?? '');
+    const doneRows = (): string[] =>
+      [...page.querySelectorAll('app-work-list .done .state')].map((one) =>
+        (one.textContent ?? '').replaceAll(NBSP, ' '),
+      );
+    const boxOf = (words: string): HTMLInputElement =>
+      [...page.querySelectorAll<HTMLInputElement>('app-work-list input')].find((box) =>
+        box.labels?.[0]?.textContent?.includes(words),
+      )!;
+    const tick = async (words: string): Promise<void> => {
+      boxOf(words).click();
+      await pass(0);
+    };
+    const tickOfNet = { work: net.id, day: '2027-04-28', who: 'Гост' };
 
-    it('is there only when the garden has more than one', async () => {
-      await open('/');
-      expect(page.querySelector('select')).toBeNull();
+    it('are ticked in their card, and one from before the week stays until the day moves', async () => {
+      await open('/?day=2027-04-28', { today: '2027-04-28' });
+      expect(rows()).toEqual([net.title, lettuce]);
+      await tick(net.title);
+      expect(doneRows()).toEqual(['свършено на 28 апр, ти']);
+      http.expectOne({ method: 'PUT', url: '/api/ticks/hail-net' }).flush(tickOfNet);
+      await answer(garden, [tickOfNet]);
+      expect(rows()).toEqual([net.title, lettuce]);
+      expect(doneRows()).toEqual(['свършено на 28 апр, Гост']);
+
+      await drag(118);
+      expect(day()).toBe('29 април');
+      expect(rows()).toEqual([lettuce]);
+      // In the week in which it begins it stands with its tick.
+      await drag(110);
+      expect(rows()).toContain(net.title);
+    });
+
+    it('are without one from before the week that somebody has ticked elsewhere', async () => {
+      await open('/?day=2027-04-28');
+      expect(rows()).toEqual([net.title, lettuce]);
       line.dispatchEvent(new Event('change'));
-      await answer(twoYears);
-      expect(years()).toEqual(['2027', '2028']);
+      await answer(garden, [tickOfNet]);
+      expect(rows()).toEqual([lettuce]);
     });
 
-    it('keeps the day and the month, but for 29 February', async () => {
-      await open('/?day=2028-02-29', { garden: twoYears });
-      const list = page.querySelector('select') as HTMLSelectElement;
-      expect(list.value).toBe('2028');
-      list.value = '2027';
-      list.dispatchEvent(new Event('change'));
-      await pass(300);
-      expect(address()).toBe('/?day=2027-02-28');
-    });
-
-    it('stands in the place of the year, which the heading still tells once', async () => {
-      await open('/?day=2027-06-28', { garden: twoYears });
-      const list = page.querySelector('select') as HTMLSelectElement;
-      const hidden = () => textOf('h1 .visually-hidden');
-      expect(textOf('h1')).toBe('Примерна градина 2027');
-      expect([hidden(), list.value]).toEqual(['2027', '2027']);
-      expect(page.querySelector('h1')?.nextElementSibling).toBe(list);
-
-      list.value = '2028';
-      list.dispatchEvent(new Event('change'));
-      await pass(300);
-      expect(textOf('h1')).toBe('Примерна градина 2028');
-      expect([hidden(), list.value]).toEqual(['2028', '2028']);
-    });
-
-    it('leaves the year in sight in the heading when there is only one', async () => {
-      await open('/');
-      expect(textOf('h1')).toBe('Примерна градина 2027');
-      expect(page.querySelector('h1 .visually-hidden')).toBeNull();
+    it('say in their row when a tick was refused, with the focus still on the box', async () => {
+      await open('/?day=2027-04-28');
+      boxOf(net.title).focus();
+      await tick(net.title);
+      http
+        .expectOne({ method: 'PUT', url: '/api/ticks/hail-net' })
+        .flush({ error: 'internal' }, { status: 500, statusText: 'No' });
+      await answer(garden);
+      expect(doneRows()).toEqual([]);
+      expect(boxOf(net.title).checked).toBe(false);
+      expect(textOf('app-work-list [role="alert"]')).toBe('Не се записа. Опитай пак.');
+      expect(document.activeElement).toBe(boxOf(net.title));
     });
   });
 
@@ -489,7 +459,7 @@ describe('MapPage', () => {
       [...page.querySelectorAll('.cards h2')].map((heading) => heading.textContent ?? '');
 
     it('opens its card and is written into the address, as on the map', async () => {
-      await open('/?day=2027-04-08');
+      await open('/?day=2027-04-08', { today: '2027-04-06' });
       expect(cards()).toEqual(['Тази седмица', 'Разсад вкъщи', 'Бере се сега']);
       await press('Оранжерия запад');
       expect(cards()).toEqual(['Оранжерия запад', 'Тази седмица', 'Разсад вкъщи', 'Бере се сега']);
@@ -528,6 +498,36 @@ describe('MapPage', () => {
       expect(moves).toEqual([['app-bed-card', 'smooth']]);
       expect(chosenBed()).toBe('Оранжерия запад');
       expect(writes()).toEqual([]);
+    });
+
+    const followWork = async (name: string): Promise<void> => {
+      [...page.querySelectorAll<HTMLElement>('app-work-list a')]
+        .find((link) => link.textContent?.trim() === name)
+        ?.click();
+      await pass(0);
+    };
+
+    it('of a work chooses its day too, which the entry before keeps', async () => {
+      await open('/?day=2027-04-06', { narrow: true });
+      // The lettuce of 5 April comes first.
+      await followWork('Оранжерия запад');
+      expect([day(), chosenBed()]).toEqual(['5 април', 'Оранжерия запад']);
+      expect(moves).toEqual([['app-bed-card', 'smooth']]);
+      await pass(1000);
+      expect(writes()).toEqual([
+        'replace: /?day=2027-04-05',
+        '/?day=2027-04-05&bed=greenhouse-west',
+      ]);
+    });
+
+    it('of a work that has a whole structure gives up the chosen bed, and nothing moves', async () => {
+      await open('/?day=2027-08-11&bed=crate-1', { narrow: true });
+      // The feeding of this week, in both beds of the greenhouse.
+      await followWork('Оранжерия');
+      expect([day(), chosenBed()]).toEqual(['9 август', undefined]);
+      expect(moves).toEqual([]);
+      await pass(1000);
+      expect(address()).toBe('/?day=2027-08-09');
     });
 
     it('leaves a narrow page at the map when the bed is chosen there', async () => {

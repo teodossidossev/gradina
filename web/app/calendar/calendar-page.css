@@ -1,0 +1,89 @@
+:host {
+  display: block;
+}
+
+.content {
+  padding: var(--page-side);
+}
+
+.content p {
+  margin: 0 0 var(--space-3);
+}
+
+.failed button {
+  margin-left: var(--space-2);
+}
+
+/* The name of the month stands beside its weeks and stays in view while they scroll. */
+.part {
+  display: grid;
+  grid-template-columns: var(--month-column) minmax(0, var(--weeks-most));
+  align-items: start;
+  margin-bottom: var(--space-5);
+}
+
+h2 {
+  position: sticky;
+  top: calc(var(--top-reserve) + var(--space-4));
+  margin: 0;
+  padding-top: var(--space-4);
+  font-size: var(--title-size);
+  line-height: 1.2;
+}
+
+.weeks {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.card {
+  min-width: 0;
+  padding: var(--space-4);
+}
+
+.late .card {
+  padding-top: var(--space-1);
+}
+
+h3 {
+  margin: 0;
+  font-size: var(--card-title-size);
+  line-height: 1.3;
+}
+
+app-work-list {
+  --when-width: var(--when-width-wide);
+}
+
+.weeks .nothing {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  color: var(--pale-ink);
+}
+
+.end {
+  color: var(--ink-soft);
+}
+
+.end button {
+  margin-left: var(--space-2);
+  color: var(--ink);
+}
+
+@media (min-width: 960px) {
+  .end {
+    padding-left: calc(var(--month-column) + var(--space-4));
+  }
+}
+
+@media (max-width: 959.98px) {
+  .part {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  h2 {
+    position: static;
+    padding-top: 0;
+  }
+}

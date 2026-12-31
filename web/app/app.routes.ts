@@ -1,4 +1,5 @@
 import type { Routes, UrlMatcher } from '@angular/router';
+import { CalendarPage } from './calendar/calendar-page';
 import { MapPage } from './garden/map-page';
 import { NotesPage } from './notes/notes-page';
 
@@ -12,6 +13,7 @@ const notes: UrlMatcher = (segments) => {
 
 export const routes: Routes = [
   { path: '', component: MapPage },
-  // Loaded with the map, which would write its day over a navigation that waits for another file.
+  // All are loaded at once: a page would write its day over a navigation that waits for another file.
+  { path: 'calendar', component: CalendarPage },
   { matcher: notes, component: NotesPage },
 ];

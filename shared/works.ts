@@ -32,6 +32,38 @@ export function worksBetween(garden: Garden, from: Day, to: Day): Work[] {
   ].sort((one, other) => (one.day < other.day ? -1 : one.day > other.day ? 1 : 0));
 }
 
+// How long a work is told as late, in days after its last one.
+export const DAYS_LATE = 60;
+
+// The works that ended in the days before `from` and have no tick.
+export function lateWorks(garden: Garden, ticks: Tick[], from: Day): Work[] {
+  const done = new Set(ticks.map(({ work }) => work));
+  return worksBetween(garden, addDays(from, -DAYS_LATE), addDays(from, -1)).filter(
+    ({ id, until }) => until < from && !done.has(id),
+  );
+}
+
+// What a list of these days shows: every work that begins in them, and one that began before them for
+// as long as it is not over and has no tick.
+export function worksListed(garden: Garden, ticks: Tick[], from: Day, to: Day): Work[] {
+  const done = new Set(ticks.map(({ work }) => work));
+  return worksBetween(garden, from, to).filter(({ id, day }) => day >= from || !done.has(id));
+}
+
+export interface Week {
+  from: Day;
+  to: Day;
+}
+
+// From Monday to Sunday, but not beyond the days that can be written.
+export function weekAround(day: Day): Week {
+  const monday = sinceMonday(day);
+  return {
+    from: addDays(day, -Math.min(monday, daysBetween(FIRST_DAY, day))),
+    to: addDays(day, Math.min(6 - monday, daysBetween(day, LAST_DAY))),
+  };
+}
+
 // Null when the garden has no work with this id. The ids of plantings and chores have no `:` inside,
 // so what follows it tells an event from a week.
 export function workOf(garden: Garden, id: string): Work | null {
