@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { LEAST_WISH_KG, MOST_WISH_KG } from './crops.ts';
 import { isDay } from './day.ts';
+import { MOST_PHOTOS } from './journal.ts';
 
 // One garden as one JSON document. The descriptions are read by the clients of the MCP server too,
 // which see no other explanation of a field.
@@ -270,10 +271,10 @@ const journalEntry = z
     // Optional, because older files and databases have entries without it.
     photos: z
       .array(photoName)
-      .max(6)
+      .max(MOST_PHOTOS)
       .optional()
       .describe(
-        'The names of up to 6 photos in their order. Only the page adds photos. An empty list, or no field, when there are none.',
+        `The names of up to ${MOST_PHOTOS} photos in their order. Only the page adds photos. An empty list, or no field, when there are none.`,
       ),
   })
   .describe('What was seen, done or picked in the garden.');

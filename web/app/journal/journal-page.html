@@ -96,6 +96,17 @@
             <p class="about">{{ entry.about }}</p>
           }
           <p class="words">{{ entry.text }}</p>
+          @if (entry.photos.length > 0) {
+            <ul class="photos">
+              @for (address of entry.photos; track $index) {
+                <li>
+                  <a [href]="address">
+                    <img [src]="address" [alt]="'Снимка ' + ($index + 1) + ' от ' + entry.title" />
+                  </a>
+                </li>
+              }
+            </ul>
+          }
           @if (entry.treatment.length > 0) {
             <h3>Лечение</h3>
             <div class="text">
@@ -233,5 +244,57 @@
         ></textarea>
       </div>
     }
+    <div #photosAndButtons class="wide">
+      @if (form.photos().length > 0) {
+        <ul class="photos">
+          @for (photo of form.photos(); track photo) {
+            <li>
+              <img [src]="photo.src" [alt]="'Снимка ' + ($index + 1)" />
+              <button
+                type="button"
+                [attr.aria-label]="'Махни снимка ' + ($index + 1)"
+                (click)="takeAway(form, $index, $event, photosAndButtons)"
+              >
+                Махни
+              </button>
+            </li>
+          }
+        </ul>
+      }
+      <div class="choices">
+        <button #gallery type="button" [disabled]="!canChoose(form)" (click)="pictures.click()">
+          Избери снимка
+        </button>
+        <button
+          #camera
+          type="button"
+          class="camera"
+          [disabled]="!canChoose(form)"
+          (click)="taken.click()"
+        >
+          Снимай
+        </button>
+      </div>
+      <!-- The buttons open them. -->
+      <input
+        #pictures
+        type="file"
+        hidden
+        accept="image/*"
+        multiple
+        (change)="choose(form, pictures, gallery, photosAndButtons)"
+      />
+      <input
+        #taken
+        type="file"
+        hidden
+        accept="image/*"
+        capture="environment"
+        (change)="choose(form, taken, camera, photosAndButtons)"
+      />
+      @if (form.isUnopened()) {
+        <p class="refused" role="alert">Тази снимка не се отваря. Избери друга.</p>
+      }
+    </div>
   </fieldset>
 </ng-template>

@@ -169,6 +169,54 @@ app-journal-page .words {
   white-space: pre-wrap;
 }
 
+/* All 6 that there may be in one row, and in two on a phone. */
+app-journal-page .photos {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+@media (max-width: 699.98px) {
+  app-journal-page .photos {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+app-journal-page .photos a {
+  display: block;
+  border-radius: var(--corner);
+}
+
+/* Squares, whatever the shape of the photo is. The ground shows while it is still coming. */
+app-journal-page .photos img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--corner);
+  background: var(--line);
+  object-fit: cover;
+}
+
+app-journal-page .photos button {
+  margin-top: var(--space-1);
+}
+
+app-journal-page .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Without a screen that is touched it would open the same window as the button beside it. */
+@media not (pointer: coarse) {
+  app-journal-page .camera {
+    display: none;
+  }
+}
+
 app-journal-page .text a {
   color: var(--link);
   text-underline-offset: 0.2em;

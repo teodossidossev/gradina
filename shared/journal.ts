@@ -1,5 +1,8 @@
 import type { JournalEntry } from './garden.ts';
 
+// The most photos that an entry may have.
+export const MOST_PHOTOS = 6;
+
 // The newest day first, and of one day the entry that was added last.
 export function newestFirst(entries: readonly JournalEntry[]): JournalEntry[] {
   // The list has the entry that was added last at its end, and the sort keeps the order of one day.
