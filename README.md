@@ -150,8 +150,8 @@ When the address has a port, it belongs there too: `https://garden.example.ts.ne
 address the message comes without a link, and without the topic no message goes out.
 
 Then subscribe on your phone. On an Android phone with the ntfy app, open „Календар“ as an owner and
-press „Отвори в ntfy“ at its end. On any other phone, type the topic into the ntfy app by hand. Only an
-owner sees that link.
+press „Отвори в ntfy“ below the weather. On any other phone, type the topic into the ntfy app by hand.
+Only an owner sees that link.
 
 The names of the crops and of their varieties, the titles of the chores and the warnings go to ntfy.sh as
 they are. A message that was not sent does not go out again, and `journalctl --user -u gradina` tells

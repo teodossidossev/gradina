@@ -52,6 +52,11 @@
       </div>
     </section>
   }
+  @if (reminders(); as address) {
+    <p class="reminders">
+      Напомняния на телефона: <a class="link" [href]="address">Отвори в ntfy</a>
+    </p>
+  }
   <div role="status">
     @switch (state()) {
       @case ('loading') {
@@ -140,8 +145,5 @@
         <button type="button" (click)="chooseYear(next)">{{ next }} ›</button>
       }
     </p>
-    @if (reminders(); as address) {
-      <p class="end">Напомняния на телефона: <a class="link" [href]="address">Отвори в ntfy</a></p>
-    }
   }
 </div>
