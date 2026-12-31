@@ -42,6 +42,7 @@ const gardenOf = (plantings: Planting[], chores: Chore[]): Garden => ({
   plantings,
   notes: [],
   chores,
+  journal: [],
 });
 
 const works = (garden: Garden, from: string, to: string) =>

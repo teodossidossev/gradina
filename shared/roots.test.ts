@@ -66,6 +66,7 @@ const gardenOf = (bed: Partial<Bed>, ...plantings: Planting[]): Garden => ({
   beds: [{ ...BED, ...bed }],
   plantings,
   chores: [],
+  journal: [],
 });
 
 const placesWith = (garden: Garden, roots: number): Place[] | null => {

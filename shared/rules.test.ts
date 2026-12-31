@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { gardenSchema, type Chore, type Garden } from './garden.ts';
+import { gardenSchema, type Chore, type Garden, type JournalEntry } from './garden.ts';
 import { checkGarden, type Finding, type Findings } from './rules.ts';
 
 const SAMPLE = readFileSync(new URL('../samples/garden.json', import.meta.url), 'utf8');
@@ -90,6 +90,25 @@ test('a garden with a value outside its limits is refused at that value', () => 
     ['chores.0.everyWeeks', Infinity],
     ['chores.0.note', 'я'.repeat(1001)],
     ['chores.0.done', true],
+    ['journal', null],
+    ['journal.0.id', 'Мана'],
+    ['journal.0.day', '2027-02-29'],
+    ['journal.0.day', null],
+    ['journal.0.text', ''],
+    ['journal.0.text', 'я'.repeat(2001)],
+    ['journal.0.bed', ''],
+    ['journal.0.bed', undefined],
+    ['journal.0.crop', undefined],
+    ['journal.0.variety', undefined],
+    ['journal.0.kg', 0],
+    ['journal.0.kg', -0.0000001],
+    ['journal.0.kg', 10_000.0000001],
+    ['journal.0.kg', NaN],
+    ['journal.0.kg', Infinity],
+    ['journal.0.kg', undefined],
+    ['journal.0.treatment', 'я'.repeat(2001)],
+    ['journal.0.treatment', null],
+    ['journal.0.kind', 'disease'],
   ];
   for (const [path, value] of cases) {
     const garden: unknown = JSON.parse(SAMPLE);
@@ -227,6 +246,82 @@ test('a chore that ends before it begins is an error', () => {
     },
     { at: 'chores/net', text: 'The last day, 2027-03-31, is before the first one, 2027-04-01.' },
   );
+});
+
+const entry: JournalEntry = {
+  id: 'seen',
+  day: '2027-06-20',
+  text: 'Видях калинки.',
+  bed: null,
+  crop: null,
+  variety: null,
+  kg: null,
+  treatment: '',
+};
+
+test('an entry of the journal needs only a day and words, and may say as much as its limits allow', () => {
+  const journal = [
+    entry,
+    { ...entry, id: 'to-come', day: '9999-12-31', text: 'я' },
+    { ...entry, id: 'least', kg: 0.0000001 },
+    { ...entry, id: 'most', text: 'я'.repeat(2000), kg: 10_000, treatment: 'я'.repeat(2000) },
+    { ...entry, id: 'in-bed', bed: 'crate-1' },
+    { ...entry, id: 'of-crop', crop: 'tomato' },
+    { ...entry, id: 'of-variety', crop: 'tomato', variety: 'tomato-ember' },
+  ];
+  const garden = gardenSchema.parse({ ...JSON.parse(SAMPLE), journal });
+  assert.deepEqual(garden.journal, journal);
+  assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+});
+
+test('a garden file from before the journal is a garden with an empty journal', () => {
+  const before = JSON.parse(SAMPLE) as Partial<Garden>;
+  delete before.journal;
+  const garden = gardenSchema.parse(before);
+  assert.deepEqual(garden, { ...before, journal: [] });
+  assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+});
+
+test('two entries of the journal with one id are an error', () => {
+  assertOneError(
+    ({ journal }) => {
+      journal.push(entry, { ...entry, day: '2028-06-20' });
+    },
+    { at: 'journal/seen', text: 'The list has 2 entries with this id.' },
+  );
+});
+
+test('an entry that names an unknown bed, crop or variety is one error', () => {
+  const cases: [Partial<JournalEntry>, what: string, missing: Finding['missing']][] = [
+    [{ bed: 'balcony' }, 'bed', { list: 'beds', id: 'balcony' }],
+    [{ crop: 'mint' }, 'crop', { list: 'crops', id: 'mint' }],
+    [{ variety: 'mint' }, 'variety', { list: 'varieties', id: 'mint' }],
+    [{ crop: 'tomato', variety: 'mint' }, 'variety', { list: 'varieties', id: 'mint' }],
+    // The variety is known, but which crop was meant is not.
+    [{ crop: 'mint', variety: 'tomato-dawn' }, 'crop', { list: 'crops', id: 'mint' }],
+  ];
+  for (const [fields, what, missing] of cases) {
+    assertOneError(
+      ({ journal }) => {
+        journal.push({ ...entry, ...fields });
+      },
+      { at: 'journal/seen', text: `The ${what} "${missing?.id}" does not exist.`, missing },
+    );
+  }
+});
+
+test('an entry that names a variety with another crop, or with none, is an error', () => {
+  for (const crop of ['pepper', null]) {
+    assertOneError(
+      ({ journal }) => {
+        journal.push({ ...entry, crop, variety: 'tomato-dawn' });
+      },
+      {
+        at: 'journal/seen',
+        text: 'The entry has to name the crop "tomato" of its variety.',
+      },
+    );
+  }
 });
 
 test('a structure may begin west and north of the garden', () => {

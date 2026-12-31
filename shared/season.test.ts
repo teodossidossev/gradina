@@ -57,6 +57,7 @@ function gardenOf(plantings: Planting[]): Garden {
     plantings,
     notes: [],
     chores: [],
+    journal: [],
   };
 }
 

@@ -1,5 +1,5 @@
 import type { Day } from './day.ts';
-import type { Bed, Chore, Garden, Planting } from './garden.ts';
+import type { Bed, Chore, Garden, JournalEntry, Planting } from './garden.ts';
 import { placesOf, type Place } from './season.ts';
 
 // The fields of a garden that hold things with an id. Not beside the schema, because whoever imports
@@ -12,6 +12,7 @@ export const LISTS = [
   'plantings',
   'notes',
   'chores',
+  'journal',
 ] as const;
 export type List = (typeof LISTS)[number];
 
@@ -61,6 +62,7 @@ export function checkGarden(garden: Garden): Findings {
       ...frostErrors(garden),
       ...garden.plantings.flatMap(dayErrors),
       ...garden.chores.flatMap(choreErrors),
+      ...garden.journal.flatMap((entry) => entryErrors(garden, entry)),
     ],
     remarks: [...nearPlantings(garden), ...repeatedFamilies(garden), ...bedsOutside(garden)],
   };
@@ -103,6 +105,11 @@ function unknownIds(garden: Garden): Finding[] {
     ...garden.chores.flatMap(({ id, beds }) =>
       [...new Set(beds)].flatMap((bed) => unknown(`chores/${id}`, 'bed', 'beds', bed)),
     ),
+    ...garden.journal.flatMap(({ id, bed, crop, variety }) => [
+      ...(bed === null ? [] : unknown(`journal/${id}`, 'bed', 'beds', bed)),
+      ...(crop === null ? [] : unknown(`journal/${id}`, 'crop', 'crops', crop)),
+      ...(variety === null ? [] : unknown(`journal/${id}`, 'variety', 'varieties', variety)),
+    ]),
   ];
 }
 
@@ -216,6 +223,20 @@ function choreErrors({ id, beds, from, to }: Chore): Finding[] {
     texts.push(`The last day, ${to}, is before the first one, ${from}.`);
   }
   return texts.map((text) => ({ at: `chores/${id}`, text }));
+}
+
+function entryErrors({ crops, varieties }: Garden, { id, crop, variety }: JournalEntry): Finding[] {
+  const named = varieties.find((one) => one.id === variety);
+  // An unknown crop is an error of its own.
+  const isCropUnknown = crop !== null && !crops.some((one) => one.id === crop);
+  return named === undefined || isCropUnknown || named.crop === crop
+    ? []
+    : [
+        {
+          at: `journal/${id}`,
+          text: `The entry has to name the crop "${named.crop}" of its variety.`,
+        },
+      ];
 }
 
 function nearPlantings(garden: Garden): Finding[] {
