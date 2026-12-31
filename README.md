@@ -30,13 +30,13 @@ npm start        # the garden is at http://127.0.0.1:8791/api/garden
 
 The settings are environment variables:
 
-| Name             | Default                  | Meaning                                                                                       |
-| ---------------- | ------------------------ | --------------------------------------------------------------------------------------------- |
-| `GRADINA_PORT`   | `8791`                   | The port on 127.0.0.1                                                                         |
-| `GRADINA_DATA`   | `~/.local/share/gradina` | The folder of the data, as an absolute path                                                   |
-| `GRADINA_COPIES` | `copies` in that folder  | The folder of the nightly copies, as an absolute path                                         |
-| `GRADINA_HOSTS`  | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)       |
-| `GRADINA_OWNERS` | empty                    | The Tailscale logins that may change the garden, with commas. Every other login only reads it |
+| Name             | Default                  | Meaning                                                                                                      |
+| ---------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `GRADINA_PORT`   | `8791`                   | The port on 127.0.0.1                                                                                        |
+| `GRADINA_DATA`   | `~/.local/share/gradina` | The folder of the data, as an absolute path                                                                  |
+| `GRADINA_COPIES` | `copies` in that folder  | The folder of the nightly copies, as an absolute path                                                        |
+| `GRADINA_HOSTS`  | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)                      |
+| `GRADINA_OWNERS` | empty                    | The Tailscale logins that may change the garden, with commas. Every other login reads it and ticks off works |
 
 Only this computer reaches the port, and whoever uses this computer itself counts as an owner. For
 your other devices see [below](#open-it-on-your-other-devices).

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { gardenSchema, type Garden } from './garden.ts';
+import { gardenSchema, type Chore, type Garden } from './garden.ts';
 import { checkGarden, type Finding, type Findings } from './rules.ts';
 
 const SAMPLE = readFileSync(new URL('../samples/garden.json', import.meta.url), 'utf8');
@@ -65,6 +65,23 @@ test('a garden with a value outside its limits is refused at that value', () => 
     ['notes.0.text', ''],
     ['notes.0.text', 'я'.repeat(200_001)],
     ['notes.0.link', null],
+    ['chores', null],
+    ['chores.0.id', 'side:shoots'],
+    ['chores.0.title', ''],
+    ['chores.0.title', 'я'.repeat(81)],
+    ['chores.0.beds', null],
+    ['chores.0.beds.0', 'Bed'],
+    ['chores.0.from', '2027-02-29'],
+    ['chores.0.to', null],
+    ['chores.0.everyWeeks', 0],
+    ['chores.0.everyWeeks', 0.9999999],
+    ['chores.0.everyWeeks', 1.0000001],
+    ['chores.0.everyWeeks', 26.0000001],
+    ['chores.0.everyWeeks', 27],
+    ['chores.0.everyWeeks', NaN],
+    ['chores.0.everyWeeks', Infinity],
+    ['chores.0.note', 'я'.repeat(1001)],
+    ['chores.0.done', true],
   ];
   for (const [path, value] of cases) {
     const garden: unknown = JSON.parse(SAMPLE);
@@ -105,6 +122,79 @@ test('two notes with one id are an error', () => {
       notes.push({ ...thing(notes, 'plan-2027'), title: 'Друг план', year: 2028 });
     },
     { at: 'notes/plan-2027', text: 'The list has 2 entries with this id.' },
+  );
+});
+
+const chore: Chore = {
+  id: 'net',
+  title: 'Сложи мрежата',
+  beds: [],
+  from: '2027-04-01',
+  to: '2027-04-01',
+  everyWeeks: null,
+  note: '',
+};
+
+test('a chore is done once, or every week up to every 26th one, and may last a single day', () => {
+  const chores = [
+    chore,
+    { ...chore, id: 'often', beds: ['open-bed', 'crate-1'], everyWeeks: 1 },
+    { ...chore, id: 'seldom', title: 'я'.repeat(80), everyWeeks: 26, note: 'я'.repeat(1000) },
+  ];
+  const garden = gardenSchema.parse({ ...JSON.parse(SAMPLE), chores });
+  assert.deepEqual(garden.chores, chores);
+  assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+});
+
+test('a garden file from before the chores is a garden without chores', () => {
+  const before = JSON.parse(SAMPLE) as Partial<Garden>;
+  delete before.chores;
+  const garden = gardenSchema.parse(before);
+  assert.deepEqual(garden, { ...before, chores: [] });
+  assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+});
+
+test('two chores with one id are an error', () => {
+  assertOneError(
+    ({ chores }) => {
+      chores.push(chore, { ...chore, title: 'Махни мрежата' });
+    },
+    { at: 'chores/net', text: 'The list has 2 entries with this id.' },
+  );
+});
+
+test('a chore in a bed that does not exist is an error, once for each such bed', () => {
+  const missing = (id: string): Finding => ({
+    at: 'chores/net',
+    text: `The bed "${id}" does not exist.`,
+    missing: { list: 'beds', id },
+  });
+  assertOneError(({ chores }) => {
+    chores.push({ ...chore, beds: ['crate-1', 'balcony'] });
+  }, missing('balcony'));
+  assert.deepEqual(
+    findingsAfter(({ chores }) => {
+      chores.push({ ...chore, beds: ['balcony', 'roof'] });
+    }).errors,
+    [missing('balcony'), missing('roof')],
+  );
+});
+
+test('a bed that stands twice in one chore is an error', () => {
+  assertOneError(
+    ({ chores }) => {
+      chores.push({ ...chore, beds: ['crate-1', 'crate-2', 'crate-1', 'crate-1'] });
+    },
+    { at: 'chores/net', text: 'The bed "crate-1" stands 3 times among its beds.' },
+  );
+});
+
+test('a chore that ends before it begins is an error', () => {
+  assertOneError(
+    ({ chores }) => {
+      chores.push({ ...chore, to: '2027-03-31' });
+    },
+    { at: 'chores/net', text: 'The last day, 2027-03-31, is before the first one, 2027-04-01.' },
   );
 });
 

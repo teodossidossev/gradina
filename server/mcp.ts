@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import {
@@ -8,12 +9,13 @@ import {
   type ToolAnnotations,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { daysBetween, type Day } from '../shared/day.ts';
+import { addDays, daysBetween, type Day } from '../shared/day.ts';
 import { day, gardenSchema, type Garden, type Planting } from '../shared/garden.ts';
 import { LISTS, type Finding, type List } from '../shared/rules.ts';
-import { countOf, eventsBetween, pickedBetween, stageOn } from '../shared/season.ts';
-import { readBody, sendJson } from './api.ts';
-import { StoreError, type Operation, type Store, type Who } from './store.ts';
+import { countOf, pickedBetween, stageOn } from '../shared/season.ts';
+import { workOf, worksBetween, type Tick, type Work } from '../shared/works.ts';
+import { readBody, sendJson, today } from './api.ts';
+import { StoreError, unknownWork, type Operation, type Store, type Who } from './store.ts';
 import { isOwnOrigin, type Visitor } from './visitor.ts';
 
 export interface GardenMcp {
@@ -22,6 +24,7 @@ export interface GardenMcp {
 }
 
 const MOST_DAYS = 92;
+const DAYS_LATE = 60;
 const MOST_OPERATIONS = 200;
 const MOST_CHANGES = 100;
 // Of each list that is read and of the remarks, which grow with the garden, its years and the pairs
@@ -32,7 +35,8 @@ const MOST_IDS = 40;
 const INSTRUCTIONS = `
 This server keeps one vegetable garden. Everything in it has an id. Lengths are centimetres, days are
 written as 2027-04-15, and names and texts are Bulgarian. Long texts, such as the plan of a year, are
-notes: read_garden names them and read_note gives one.
+notes: read_garden names them and read_note gives one. Chores are scheduled tasks. Ticks record who
+finished when.
 
 Read before you change: read_garden for the ground and the ids, read_plantings and read_days for what
 grows when. An answer with next is not whole: ask again with it for the rest. Never invent the id of
@@ -48,6 +52,12 @@ is refused, nothing was written: correct what the errors name and try again.
 
 const READS = { readOnlyHint: true, openWorldHint: false };
 const WRITES = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+const TICKS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
 
 const isInOrder = ({ from, to }: { from?: Day; to?: Day }): boolean =>
   from === undefined || to === undefined || from <= to;
@@ -55,7 +65,7 @@ const NOT_IN_ORDER = { path: ['to'], error: 'the day "to" is before the day "fro
 
 const next = z
   .string()
-  .regex(/^\d+-\d+$/, 'expected the "next" of an answer')
+  .regex(/^\d+(\.[0-9a-f]+)?-\d+$/, 'expected the "next" of an answer')
   .optional()
   .describe(
     'The "next" of the answer before, to read what follows it. Give the other fields as they were.',
@@ -88,6 +98,28 @@ const daysInput = z
   });
 
 const noteInput = z.strictObject({ id: z.string() });
+
+// The day has no meaning when a tick is taken away, so a wrong one must not stand in the way of that.
+const tickInput = z.preprocess(
+  (args) => {
+    const removal = z.looseObject({ done: z.literal(false) }).safeParse(args);
+    return removal.success ? { ...removal.data, day: undefined } : args;
+  },
+  z
+    .strictObject({
+      work: z.string().describe('The id of the work, as read_days gives it.'),
+      done: z.boolean().describe('true to set the tick, false to take it away.'),
+      day: day
+        .optional()
+        .describe(
+          'The day on which it was done, as 2027-04-15, not after today. Today when it is left out. Without a meaning when done is false.',
+        ),
+    })
+    .refine(({ day }) => day === undefined || day <= today(), {
+      path: ['day'],
+      error: 'this day is still to come',
+    }),
+);
 
 const changeInput = z.strictObject({
   summary: z
@@ -126,9 +158,9 @@ function operationSchema(): Record<string, unknown> {
   const operation = z.union([
     ...LISTS.flatMap((one) => {
       const item: z.ZodObject =
-        // The only list with a default, which wraps its schema.
-        one === 'notes'
-          ? gardenSchema.shape.notes.unwrap().element
+        // These lists have a default, which wraps their schema.
+        one === 'notes' || one === 'chores'
+          ? gardenSchema.shape[one].unwrap().element
           : gardenSchema.shape[one].element;
       return [
         z.strictObject({ do: z.literal('add'), list: list(one), item }),
@@ -213,7 +245,7 @@ function serverFor(store: Store, who: Who): McpServer {
 
   addTool(server, {
     name: 'read_garden',
-    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties, and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. Each note has its id, title, year and length in characters here; read_note gives the whole text. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
+    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties, and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. Each note has its id, title, year and length in characters here; read_note gives the whole text. The chores are here whole, as they are planned; read_days tells on which days they are due and which are done. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
     input: gardenInput,
     annotations: READS,
     work: (page) => groundOf(readFrom(store), page.next),
@@ -232,12 +264,35 @@ function serverFor(store: Store, who: Who): McpServer {
 
   addTool(server, {
     name: 'read_days',
-    description: `What has to be done on these days (events: sow_seedlings elsewhere, sow or plant in the bed, begin the harvest, clear the bed) and what is picked in them (picked, with the first and the last day of its harvest). At most ${MOST_DAYS} days. ${PAGES}`,
+    description: `What has to be done on these days: events (sow_seedlings elsewhere, sow or plant in the bed, begin the harvest, clear the bed) and chores, each of which can be done from its day until its last one (until), in the named beds or, without any, in the whole garden. Each has the id of the work (work) and its tick: who has done it and on which day, or null. Also what is picked on these days (picked, with the first and the last day of its harvest), and the works that ended in the ${DAYS_LATE} days before "from" and have no tick (late). At most ${MOST_DAYS} days. ${PAGES}`,
     input: daysInput,
     annotations: READS,
     work: ({ from, to, next }) => {
-      const { garden, version } = readFrom(store);
-      return pageOf(daysOf(garden, from, to), version, next);
+      const { garden, version, ticks } = readFrom(store);
+      const days = daysOf(garden, ticks, from, to);
+      return pageOf(days, version, next, markOf(days.late));
+    },
+  });
+
+  addTool(server, {
+    name: 'tick_work',
+    description:
+      'Says that a work of read_days is done, or with done false that it is not done after all. A new tick takes the place of the one before. Answers the work with its tick. This is no change of the garden and has no number.',
+    input: tickInput,
+    annotations: TICKS,
+    work: ({ work: id, done, day }) => {
+      const { garden } = readFrom(store);
+      const work = workOf(garden, id);
+      if (work === null) {
+        throw unknownWork(id);
+      }
+      const entry = entryOf(garden, work);
+      if (!done) {
+        store.untick(id);
+        return { ...entry, tick: null };
+      }
+      const tick = store.tick(id, day ?? today(), who);
+      return { ...entry, tick: { day: tick.day, who: tick.who } };
     },
   });
 
@@ -373,16 +428,20 @@ function withRemarks(remarks: Finding[]): Answer {
 }
 
 // The same part of every list, and where the next part begins when one of them has more. The place
-// holds only for the garden that it was counted in, so it goes with the version.
+// holds only for the garden that it was counted in, so it goes with the version, and with a mark when
+// something else than the garden decides what stands in the lists.
 function pageOf<Lists extends Record<string, unknown[]>>(
   lists: Lists,
   version: number,
-  next = `${version}-0`,
+  next: string | undefined,
+  mark = '',
 ): Lists & { next?: string } {
-  const [countedIn, start] = next.split('-').map(Number) as [number, number];
-  if (countedIn !== version) {
+  const state = `${version}${mark && `.${mark}`}`;
+  const [countedIn, from] = (next ?? `${state}-0`).split('-');
+  const start = Number(from);
+  if (countedIn !== state) {
     const text =
-      'The garden has changed since that answer. Start the reading again without "next".';
+      'The garden or its ticks have changed since that answer. Start the reading again without "next".';
     throw new StoreError('page_expired', 'This "next" is too old.', {
       errors: [{ at: 'next', text }],
     });
@@ -392,16 +451,24 @@ function pageOf<Lists extends Record<string, unknown[]>>(
   const isMore = Object.values(lists).some((items) => items.length > end);
   return {
     ...(Object.fromEntries(parts) as Lists),
-    ...(isMore && { next: `${version}-${end}` }),
+    ...(isMore && { next: `${state}-${end}` }),
   };
 }
 
-function readFrom(store: Store): { garden: Garden; version: number } {
-  const { garden, version } = store.read();
+// Short, and another one when other works are late: a tick takes one out of their list, and the next
+// page would leave out the one that took its place.
+const markOf = (late: Answer[]): string =>
+  createHash('sha256')
+    .update(late.map(({ work }) => String(work)).join())
+    .digest('hex')
+    .slice(0, 16);
+
+function readFrom(store: Store): { garden: Garden; version: number; ticks: Tick[] } {
+  const { garden, version, ticks } = store.read();
   if (garden === null) {
     throw new StoreError('no_garden', 'There is no garden yet.');
   }
-  return { garden, version };
+  return { garden, version, ticks };
 }
 
 function groundOf(
@@ -426,6 +493,7 @@ function groundOf(
         year,
         length: text.length,
       })),
+      chores: garden.chores,
     },
     version,
     next,
@@ -449,13 +517,6 @@ function groundOf(
   };
 }
 
-// In the time zone of this computer.
-function today(): Day {
-  const now = new Date();
-  const two = (part: number): string => String(part).padStart(2, '0');
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
-}
-
 function matching(garden: Garden, wanted: z.output<typeof plantingsInput>): Planting[] {
   const { bed, crop, variety, from, to } = wanted;
   const cropOf = new Map(garden.varieties.map((one) => [one.id, one.crop]));
@@ -471,28 +532,51 @@ function matching(garden: Garden, wanted: z.output<typeof plantingsInput>): Plan
     .sort((one, other) => (one.from < other.from ? -1 : one.from > other.from ? 1 : 0));
 }
 
-function daysOf(garden: Garden, from: Day, to: Day): Record<'events' | 'picked', Answer[]> {
-  const namesOf = ({ id, bed, variety }: Planting): Answer => {
-    const sort = garden.varieties.find((one) => one.id === variety);
-    return {
-      planting: id,
-      crop: garden.crops.find((one) => one.id === sort?.crop)?.name,
-      variety: sort?.name,
-      bed: garden.beds.find((one) => one.id === bed)?.name,
-    };
+function daysOf(
+  garden: Garden,
+  ticks: Tick[],
+  from: Day,
+  to: Day,
+): Record<'events' | 'picked' | 'chores' | 'late', Answer[]> {
+  const tickOf = new Map(ticks.map(({ work, day, who }) => [work, { day, who }]));
+  const works = worksBetween(garden, from, to);
+  const entriesOf = (some: Work[]): Answer[] =>
+    some.map((work) => ({ ...entryOf(garden, work), tick: tickOf.get(work.id) ?? null }));
+  return {
+    events: entriesOf(works.filter(({ event }) => event !== null)),
+    picked: pickedBetween(garden, from, to).map((planting) => ({
+      ...namesOf(garden, planting),
+      ...planting.harvest,
+    })),
+    chores: entriesOf(works.filter(({ chore }) => chore !== null)),
+    late: worksBetween(garden, addDays(from, -DAYS_LATE), addDays(from, -1))
+      .filter(({ id, until }) => until < from && !tickOf.has(id))
+      .map((work) => ({ ...entryOf(garden, work), until: work.until })),
   };
-  const events = eventsBetween(garden, from, to).map((event) => ({
-    day: event.day,
-    kind: event.kind,
-    ...namesOf(event.planting),
-    count: countOf(event),
-  }));
-  const picked = pickedBetween(garden, from, to).map((planting) => ({
-    ...namesOf(planting),
-    ...planting.harvest,
-  }));
-  return { events, picked };
 }
+
+// A work as the lists of `read_days` tell it, without its tick.
+function entryOf(garden: Garden, { id: work, day, until, event, chore }: Work): Answer {
+  if (event !== null) {
+    const { kind, planting } = event;
+    return { work, day, kind, ...namesOf(garden, planting), count: countOf(event) };
+  }
+  const { title, beds, note } = chore;
+  return { work, title, beds: beds.map((bed) => nameOfBed(garden, bed)), day, until, note };
+}
+
+function namesOf(garden: Garden, { id, bed, variety }: Planting): Answer {
+  const sort = garden.varieties.find((one) => one.id === variety);
+  return {
+    planting: id,
+    crop: garden.crops.find((one) => one.id === sort?.crop)?.name,
+    variety: sort?.name,
+    bed: nameOfBed(garden, bed),
+  };
+}
+
+const nameOfBed = (garden: Garden, bed: string): string | undefined =>
+  garden.beds.find(({ id }) => id === bed)?.name;
 
 // The ids of every list that one of the errors misses something in.
 function knownIds(garden: Garden | null, errors: Finding[]): Answer {

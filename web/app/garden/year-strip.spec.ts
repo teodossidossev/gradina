@@ -45,6 +45,7 @@ const garden: Garden = {
     { ...lettuce, id: 'late', bed: 'round', from: '2027-12-31', to: null, harvest: null },
   ],
   notes: [],
+  chores: [],
 };
 
 async function open(inputs: Partial<{ garden: Garden; day: string; today: string }> = {}) {

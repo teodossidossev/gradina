@@ -40,11 +40,24 @@ export function visitorOf(headers: IncomingHttpHeaders, owners: string[]): Visit
 }
 
 export function mayChange(headers: IncomingHttpHeaders, visitor: Visitor): boolean {
-  // A form of a foreign page can send a body too, but not one of this type.
-  const isJson = /^application\/json\s*(;\s*charset=("?)[\w-]+\2\s*)?$/i.test(
+  return visitor.owner && isJson(headers) && isOwnOrigin(headers);
+}
+
+// Whoever can be named may tick, not only an owner, so neither of these two asks who it is.
+export function mayTick(headers: IncomingHttpHeaders): boolean {
+  return isJson(headers) && isOwnOrigin(headers);
+}
+
+// This one has no body.
+export function mayUntick(headers: IncomingHttpHeaders): boolean {
+  return isOwnOrigin(headers);
+}
+
+// A form of a foreign page can send a body too, but not one of this type.
+function isJson(headers: IncomingHttpHeaders): boolean {
+  return /^application\/json\s*(;\s*charset=("?)[\w-]+\2\s*)?$/i.test(
     headers['content-type'] ?? '',
   );
-  return visitor.owner && isJson && isOwnOrigin(headers);
 }
 
 // A browser names the page that a POST comes from. Other programs name none, and neither does a

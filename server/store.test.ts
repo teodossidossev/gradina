@@ -9,6 +9,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import {
   gardenSchema,
   type Bed,
+  type Chore,
   type Garden,
   type GardenNote,
   type Planting,
@@ -67,14 +68,14 @@ function planting(id: string): Planting | undefined {
 }
 
 test('before the first import there is no garden to read or to change', () => {
-  assert.deepEqual(store.read(), { garden: null, version: 0 });
+  assert.deepEqual(store.read(), { garden: null, version: 0, ticks: [] });
   assert.deepEqual(store.changes(100), []);
   assert.equal(refusal(() => change(TO_ROUND_EAST)).code, 'no_garden');
 });
 
 test('an imported garden is read as it was, and the import is the first change', () => {
   const { change, remarks } = importSample();
-  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1 });
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1, ticks: [] });
   assert.deepEqual(remarks, []);
   assert.deepEqual(store.changes(100), [change]);
   const { at, ...rest } = change;
@@ -105,7 +106,7 @@ test('a second import has to say that it replaces the garden, and the same garde
   }
   assert.deepEqual(everything(), before);
   assert.equal(store.importGarden(other, { who: WHO, replace: true }).change.number, 2);
-  assert.deepEqual(store.read(), { garden: other, version: 2 });
+  assert.deepEqual(store.read(), { garden: other, version: 2, ticks: [] });
 });
 
 test('a garden with errors is not imported', () => {
@@ -117,7 +118,7 @@ test('a garden with errors is not imported', () => {
     errors.map(({ at }) => at),
     ['beds/greenhouse-west'],
   );
-  assert.deepEqual(store.read(), { garden: null, version: 0 });
+  assert.deepEqual(store.read(), { garden: null, version: 0, ticks: [] });
 });
 
 test('one change adds, changes and removes, and what is added comes last', () => {
@@ -134,6 +135,7 @@ test('one change adds, changes and removes, and what is added comes last', () =>
   assert.equal(result.change.summary, 'Промяна.');
   assert.deepEqual(store.read(), {
     version: 2,
+    ticks: [],
     garden: {
       ...SAMPLE,
       name: 'Нова градина',
@@ -228,7 +230,7 @@ test('a garden that would be stored in a wrong shape is refused, though it was g
     store.importGarden({ ...SAMPLE, area }, { who: WHO, replace: false }),
   );
   assert.equal(imported.code, 'breaks_rules');
-  assert.deepEqual(store.read(), { garden: null, version: 0 });
+  assert.deepEqual(store.read(), { garden: null, version: 0, ticks: [] });
 
   importSample();
   const before = everything();
@@ -306,7 +308,7 @@ test('an undo puts back what was before, and can be undone', () => {
   importSample();
   change(TO_ROUND_EAST);
   const undo = store.undo(2, VISITOR).change;
-  assert.deepEqual(store.read(), { garden: SAMPLE, version: 3 });
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 3, ticks: [] });
   assert.equal(undo.summary, 'Върната е промяна 2.');
   assert.equal(undo.via, 'site');
   assert.deepEqual(undo.who, VISITOR.who);
@@ -412,10 +414,10 @@ test('an undo is refused for an unknown change, a second time and against a rule
 test('the undo of the first import leaves no garden, and its undo brings the garden back', () => {
   importSample();
   assert.deepEqual(store.undo(1, VISITOR).remarks, []);
-  assert.deepEqual(store.read(), { garden: null, version: 2 });
+  assert.deepEqual(store.read(), { garden: null, version: 2, ticks: [] });
   assert.equal(refusal(() => change(TO_ROUND_EAST)).code, 'no_garden');
   store.undo(2, VISITOR);
-  assert.deepEqual(store.read(), { garden: SAMPLE, version: 3 });
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 3, ticks: [] });
 });
 
 test('an import touches the whole garden, also what it leaves out or as it was', () => {
@@ -440,7 +442,7 @@ test('two open stores see the changes of each other', () => {
     assert.notEqual(other.dataVersion(), seen);
     assert.deepEqual(other.read(), store.read());
     assert.equal(other.undo(2, VISITOR).change.number, 3);
-    assert.deepEqual(store.read(), { garden: SAMPLE, version: 3 });
+    assert.deepEqual(store.read(), { garden: SAMPLE, version: 3, ticks: [] });
   } finally {
     other.close();
   }
@@ -460,7 +462,7 @@ test('a new file that another process is writing just now is waited for', async 
   ]);
   await once(other.stdout, 'data');
   const waiting = openStore(busy);
-  assert.deepEqual(waiting.read(), { garden: null, version: 0 });
+  assert.deepEqual(waiting.read(), { garden: null, version: 0, ticks: [] });
   waiting.close();
 });
 
@@ -498,7 +500,7 @@ test('a garden file from before the notes is imported as a garden without them',
   const file = { ...SAMPLE } as Partial<Garden>;
   delete file.notes;
   store.importGarden(gardenSchema.parse(file), { who: WHO, replace: false });
-  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 1 });
+  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 1, ticks: [] });
 });
 
 test('a note outside its limits is refused by its name', () => {
@@ -530,12 +532,328 @@ test('a database from before the notes opens as a garden without them and takes 
   }
   database.close();
   store = openStore(folder);
-  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 1 });
+  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 1, ticks: [] });
 
   change({ do: 'add', list: 'notes', item: WINTER });
   assert.deepEqual(store.read().garden?.notes, [WINTER]);
   store.undo(2, VISITOR);
-  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 3 });
+  assert.deepEqual(store.read(), { garden: { ...SAMPLE, notes: [] }, version: 3, ticks: [] });
+});
+
+test('a chore is added, changed, removed and taken back as everything else', () => {
+  importSample();
+  const net: Chore = { ...(SAMPLE.chores.at(-1) as Chore), id: 'net-off', title: 'Махни мрежата' };
+  change({ do: 'add', list: 'chores', item: net });
+  assert.deepEqual(store.read().garden?.chores, [...SAMPLE.chores, net]);
+  change({ do: 'change', list: 'chores', id: 'net-off', fields: { everyWeeks: 1 } });
+  assert.deepEqual(store.read().garden?.chores.at(-1), { ...net, everyWeeks: 1 });
+  change({ do: 'remove', list: 'chores', id: 'net-off' });
+  assert.deepEqual(store.read().garden?.chores, SAMPLE.chores);
+  store.undo(4, VISITOR);
+  assert.deepEqual(store.read().garden?.chores.at(-1), { ...net, everyWeeks: 1 });
+});
+
+test('a number of weeks that JSON cannot hold does not make a chore one that is done once', () => {
+  importSample();
+  const before = everything();
+  for (const everyWeeks of [NaN, Infinity]) {
+    const { code, errors } = refusal(() =>
+      change({ do: 'change', list: 'chores', id: 'feeding', fields: { everyWeeks } }),
+    );
+    assert.equal(code, 'breaks_rules');
+    assert.equal(errors[0]?.at, 'chores/feeding');
+    assert.match(errors[0]?.text ?? '', /^everyWeeks: /);
+  }
+  assert.deepEqual(everything(), before);
+});
+
+test('a bed in which there is a chore cannot be removed', () => {
+  importSample();
+  change({ do: 'change', list: 'chores', id: 'hail-net', fields: { beds: ['round-east'] } });
+  const { errors } = refusal(() =>
+    change(
+      { do: 'remove', list: 'plantings', id: 'climbing-beans' },
+      { do: 'remove', list: 'beds', id: 'round-east' },
+    ),
+  );
+  assert.deepEqual(
+    errors.map(({ at }) => at),
+    ['chores/hail-net'],
+  );
+});
+
+test('a tick tells the work, the day and the name, and a later one takes its place', () => {
+  importSample();
+  const first = { work: 'thyme:plant', day: '2027-04-15', who: 'Owner' };
+  assert.deepEqual(store.tick('thyme:plant', '2027-04-15', OWNER.who), first);
+  assert.deepEqual(store.read().ticks, [first]);
+  const second = { work: 'thyme:plant', day: '2027-04-12', who: 'Other' };
+  assert.deepEqual(store.tick('thyme:plant', '2027-04-12', VISITOR.who), second);
+  assert.deepEqual(store.read().ticks, [second]);
+});
+
+test('a tick of somebody whose only name is the login does not tell it, but the file keeps it', () => {
+  importSample();
+  const login = 'guest@example.com';
+  for (const name of [login, 'Guest@Example.com']) {
+    const tick = { work: 'thyme:plant', day: '2027-04-15', who: 'без име' };
+    assert.deepEqual(store.tick('thyme:plant', '2027-04-15', { login, name }), tick);
+    assert.deepEqual(store.read().ticks, [tick]);
+    const row = inFile(join(folder, 'garden.sqlite'), (database) =>
+      database.prepare('SELECT login, name FROM ticks').get(),
+    );
+    assert.deepEqual({ ...row }, { login, name: 'без име' });
+    store.untick('thyme:plant');
+  }
+});
+
+test('ticks come in the order of the ids of their works', () => {
+  importSample();
+  const works = ['thyme:plant', 'side-shoots:2027-06-07', 'hail-net', 'feeding:2027-05-17'];
+  works.forEach((work) => store.tick(work, '2027-06-07', WHO));
+  assert.deepEqual(
+    store.read().ticks.map(({ work }) => work),
+    ['feeding:2027-05-17', 'hail-net', 'side-shoots:2027-06-07', 'thyme:plant'],
+  );
+});
+
+test('a tick is taken away, also when there was none', () => {
+  importSample();
+  store.tick('hail-net', '2027-04-20', WHO);
+  store.tick('thyme:plant', '2027-04-15', WHO);
+  store.untick('hail-net');
+  assert.deepEqual(
+    store.read().ticks.map(({ work }) => work),
+    ['thyme:plant'],
+  );
+  store.untick('hail-net');
+  assert.equal(store.read().ticks.length, 1);
+});
+
+test('a work that the garden does not have is neither ticked nor unticked', () => {
+  const mark = store.tickMark();
+  const unknown = (work: string) => {
+    assert.equal(refusal(() => store.tick(work, '2027-04-15', WHO)).code, 'not_found', work);
+    assert.equal(refusal(() => store.untick(work)).code, 'not_found', work);
+  };
+  // There is no garden yet.
+  unknown('thyme:plant');
+  importSample();
+  unknown('thyme');
+  unknown('thyme:clear');
+  unknown('feeding:2027-05-24');
+  change({ do: 'remove', list: 'plantings', id: 'thyme' });
+  unknown('thyme:plant');
+  assert.equal(store.tickMark(), mark);
+});
+
+test('a planting that moves by a week keeps its tick', () => {
+  importSample();
+  const tick = store.tick('thyme:plant', '2027-04-15', WHO);
+  change({ do: 'change', list: 'plantings', id: 'thyme', fields: { from: '2027-04-22' } });
+  assert.deepEqual(store.read().ticks, [tick]);
+});
+
+test('the tick of a removed planting or chore is not told, and is there again after an undo', () => {
+  importSample();
+  const ticks = [
+    store.tick('hail-net', '2027-04-20', WHO),
+    store.tick('thyme:plant', '2027-04-15', WHO),
+  ];
+  change({ do: 'remove', list: 'plantings', id: 'thyme' });
+  assert.deepEqual(store.read().ticks, [ticks[0]]);
+  change({ do: 'remove', list: 'chores', id: 'hail-net' });
+  assert.deepEqual(store.read().ticks, []);
+  store.undo(3, VISITOR);
+  store.undo(2, VISITOR);
+  assert.deepEqual(store.read().ticks, ticks);
+});
+
+test('without its garden a tick is not told, and with the garden it is there again', () => {
+  importSample();
+  const tick = store.tick('thyme:plant', '2027-04-15', WHO);
+  store.undo(1, VISITOR);
+  assert.deepEqual(store.read(), { garden: null, version: 2, ticks: [] });
+  assert.equal(refusal(() => store.untick('thyme:plant')).code, 'not_found');
+  store.undo(2, VISITOR);
+  assert.deepEqual(store.read().ticks, [tick]);
+});
+
+test('a tick is no change of the garden', () => {
+  importSample();
+  const { garden, version } = store.read();
+  const changes = store.changes(100);
+  store.tick('thyme:plant', '2027-04-15', OWNER.who);
+  store.untick('thyme:plant');
+  store.tick('thyme:plant', '2027-04-15', OWNER.who);
+  assert.deepEqual(store.changes(100), changes);
+  assert.deepEqual({ ...store.read(), ticks: [] }, { garden, version, ticks: [] });
+});
+
+test('a tick, one that takes its place and its removal are each told with the last number', () => {
+  importSample();
+  change(TO_ROUND_EAST);
+  const told: number[] = [];
+  const end = store.onChange((number) => {
+    // Written already, so that whoever hears of it can read it.
+    assert.equal(store.read().ticks.length, told.length === 2 ? 0 : 1);
+    told.push(number);
+  });
+  store.tick('thyme:plant', '2027-04-15', WHO);
+  store.tick('thyme:plant', '2027-04-16', WHO);
+  store.untick('thyme:plant');
+  assert.deepEqual(told, [2, 2, 2]);
+
+  store.untick('thyme:plant');
+  refusal(() => store.tick('thyme', '2027-04-15', WHO));
+  assert.deepEqual(told, [2, 2, 2]);
+  end();
+});
+
+test('the mark of the ticks is another one after every tick, whatever the clock says', (t) => {
+  importSample();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-04-15T12:00:00Z') });
+  const marks = [store.tickMark()];
+  const after = (action: () => unknown) => {
+    action();
+    marks.push(store.tickMark());
+  };
+  after(() => store.tick('hail-net', '2027-04-15', WHO));
+  after(() => store.tick('thyme:plant', '2027-04-15', WHO));
+  // In the same millisecond.
+  after(() => store.tick('thyme:plant', '2027-04-14', WHO));
+  // The clock is set back by an hour.
+  t.mock.timers.setTime(Date.parse('2027-04-15T11:00:00Z'));
+  after(() => store.tick('hail-net', '2027-04-14', WHO));
+  after(() => store.untick('hail-net'));
+  assert.equal(new Set(marks).size, marks.length, marks.join('\n'));
+  assert.equal(store.tickMark(), marks.at(-1));
+});
+
+test('two open stores tick the same work, and the later tick is the one of both', () => {
+  importSample();
+  const other = openStore(folder);
+  try {
+    const seen = other.dataVersion();
+    store.tick('thyme:plant', '2027-04-15', OWNER.who);
+    assert.notEqual(other.dataVersion(), seen);
+    assert.equal(other.tickMark(), store.tickMark());
+    const tick = other.tick('thyme:plant', '2027-04-16', VISITOR.who);
+    assert.deepEqual(store.read().ticks, [tick]);
+    assert.deepEqual(other.read(), store.read());
+  } finally {
+    other.close();
+  }
+});
+
+// The tables as every release before the ticks made them.
+const TABLES_BEFORE_TICKS = [
+  `CREATE TABLE things (
+    list TEXT NOT NULL,
+    id TEXT NOT NULL,
+    place INTEGER NOT NULL,
+    json TEXT NOT NULL,
+    PRIMARY KEY (list, id)
+  ) STRICT`,
+  `CREATE TABLE changes (
+    number INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    login TEXT,
+    name TEXT NOT NULL,
+    via TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    undoes INTEGER,
+    undone INTEGER,
+    -- 1 for a change of the whole garden, which overlaps every other one.
+    whole INTEGER NOT NULL
+  ) STRICT`,
+  `CREATE TABLE touched (
+    change INTEGER NOT NULL,
+    list TEXT NOT NULL,
+    id TEXT NOT NULL,
+    before_place INTEGER,
+    before_json TEXT,
+    after_place INTEGER,
+    after_json TEXT,
+    PRIMARY KEY (change, list, id)
+  ) STRICT`,
+];
+
+function inFile<T>(file: string, work: (database: DatabaseSync) => T): T {
+  const database = new DatabaseSync(file);
+  try {
+    return work(database);
+  } finally {
+    database.close();
+  }
+}
+
+const tablesOf = (file: string) =>
+  inFile(file, (database) => ({
+    format: database.prepare('PRAGMA user_version').get()?.['user_version'],
+    tables: Object.fromEntries(
+      database
+        .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+        .all()
+        .map(({ name, sql }) => [name, sql]),
+    ),
+  }));
+
+test('a database from before the ticks keeps what it has and stays one that its release opens', () => {
+  importSample();
+  change(TO_ROUND_EAST);
+  const before = everything();
+  store.close();
+  const old = join(parent, 'old');
+  mkdirSync(old);
+  const file = join(old, 'garden.sqlite');
+  inFile(file, (database) => {
+    database.exec(TABLES_BEFORE_TICKS.join(';'));
+    database.exec('PRAGMA user_version = 1');
+    database.prepare('ATTACH ? AS made').run(join(folder, 'garden.sqlite'));
+    for (const table of ['things', 'changes', 'touched']) {
+      database.exec(`INSERT INTO ${table} SELECT * FROM made.${table}`);
+    }
+  });
+  const { format, tables } = tablesOf(file);
+  assert.deepEqual(Object.keys(tables), ['changes', 'things', 'touched']);
+
+  store = openStore(old);
+  assert.deepEqual(everything(), before);
+  const tick = store.tick('thyme:plant', '2027-04-15', OWNER.who);
+  assert.deepEqual(everything(), { ...before, ticks: [tick] });
+  store.undo(2, VISITOR);
+  store.close();
+
+  const after = tablesOf(file);
+  assert.equal(format, 1);
+  assert.equal(after.format, 1);
+  const { ticks, ...others } = after.tables;
+  assert.match(String(ticks), /^CREATE TABLE ticks/);
+  assert.deepEqual(others, tables);
+  store = openStore(old);
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 3, ticks: [tick] });
+});
+
+test('the file keeps when a tick was made and by which login', (t) => {
+  importSample();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-04-16T09:30:00Z') });
+  store.tick('thyme:plant', '2027-04-15', OWNER.who);
+  const rows = inFile(join(folder, 'garden.sqlite'), (database) =>
+    database.prepare('SELECT * FROM ticks').all(),
+  );
+  assert.deepEqual(
+    rows.map((row) => ({ ...row })),
+    [
+      {
+        work: 'thyme:plant',
+        day: '2027-04-15',
+        at: '2027-04-16T09:30:00.000Z',
+        login: 'owner@example.com',
+        name: 'Owner',
+      },
+    ],
+  );
 });
 
 test('a missing folder is made for its owner alone, and one that exists stays as it is', () => {

@@ -4,9 +4,9 @@ import { request, type OutgoingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, mock, test } from 'node:test';
+import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import type { Garden } from '../shared/garden.ts';
+import type { Chore, Garden } from '../shared/garden.ts';
 import { siteServer } from './http.ts';
 import { openStore, type Store } from './store.ts';
 
@@ -92,7 +92,7 @@ function post(
   });
 }
 
-test('a client of either protocol finds the seven tools and the instructions', async () => {
+test('a client of either protocol finds the eight tools and the instructions', async () => {
   for (const mode of ['legacy', 'auto'] as const) {
     const one = clientOf(mode);
     await connect(one);
@@ -104,9 +104,20 @@ test('a client of either protocol finds the seven tools and the instructions', a
       'read_garden',
       'read_note',
       'read_plantings',
+      'tick_work',
       'undo_change',
     ]);
+    const ticking = tools.find(({ name }) => name === 'tick_work');
+    assert.deepEqual(ticking?.annotations, {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    assert.match(tools.find(({ name }) => name === 'read_garden')?.description ?? '', /chore/);
     const instructions = one.getInstructions() ?? '';
+    assert.match(instructions, /Chores\s+are\s+scheduled\s+tasks\./);
+    assert.match(instructions, /Ticks\s+record\s+who\s+finished\s+when\./);
     assert.match(instructions, /try_only/);
     assert.match(instructions, /plan of a year, are\s+notes: read_garden names them/);
     assert.ok(instructions.split(/\s+/).length <= 170, instructions);
@@ -153,8 +164,8 @@ interface Ground {
 
 test('the ground is read with its beds, its crops and the number of plantings, but without these', async () => {
   const { crops, years, notes, version, today, ...ground } = await ask<Ground>('read_garden');
-  const { name, area, frost, structures, beds } = SAMPLE;
-  assert.deepEqual(ground, { name, area, frost, structures, beds });
+  const { name, area, frost, structures, beds, chores } = SAMPLE;
+  assert.deepEqual(ground, { name, area, frost, structures, beds, chores });
   assert.equal(crops.length, 8);
   assert.deepEqual(crops[0], {
     id: 'tomato',
@@ -196,7 +207,12 @@ test('an unknown note is answered with the ids of the notes', async () => {
   });
 });
 
-test('today is the day where the server stands', async (context) => {
+// The end of the test gives the clock back.
+const fixToday = () =>
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-04-14T12:00:00Z') });
+
+// The test may set another one.
+function keepTimeZone(context: TestContext): void {
   const { TZ } = process.env;
   context.after(() => {
     if (TZ === undefined) {
@@ -205,7 +221,11 @@ test('today is the day where the server stands', async (context) => {
       process.env['TZ'] = TZ;
     }
   });
-  mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-04-14T12:00:00Z') });
+}
+
+test('today is the day where the server stands', async (context) => {
+  keepTimeZone(context);
+  fixToday();
   process.env['TZ'] = 'Pacific/Kiritimati';
   assert.equal((await ask<Ground>('read_garden')).today, '2027-04-15');
   process.env['TZ'] = 'Pacific/Niue';
@@ -248,6 +268,8 @@ test('the days of a week tell what to sow and what is picked, with the names', a
   const tomato = { crop: 'Домат', variety: 'Есенна жарава' };
   assert.deepEqual(events, [
     {
+      work: 'late-tomatoes:sow_seedlings',
+      tick: null,
       day: '2027-03-15',
       kind: 'sow_seedlings',
       planting: 'late-tomatoes',
@@ -256,6 +278,8 @@ test('the days of a week tell what to sow and what is picked, with the names', a
       bed: 'Оранжерия запад',
     },
     {
+      work: 'middle-tomato:sow_seedlings',
+      tick: null,
       day: '2027-03-15',
       kind: 'sow_seedlings',
       planting: 'middle-tomato',
@@ -264,6 +288,8 @@ test('the days of a week tell what to sow and what is picked, with the names', a
       bed: 'Кръгла леха запад',
     },
     {
+      work: 'onions:plant',
+      tick: null,
       day: '2027-03-15',
       kind: 'plant',
       planting: 'onions',
@@ -273,6 +299,8 @@ test('the days of a week tell what to sow and what is picked, with the names', a
       bed: 'Голямата леха',
     },
     {
+      work: 'cucumbers:sow_seedlings',
+      tick: null,
       day: '2027-03-20',
       kind: 'sow_seedlings',
       planting: 'cucumbers',
@@ -282,6 +310,8 @@ test('the days of a week tell what to sow and what is picked, with the names', a
       bed: 'Оранжерия изток',
     },
     {
+      work: 'spring-carrots:sow',
+      tick: null,
       day: '2027-03-20',
       kind: 'sow',
       planting: 'spring-carrots',
@@ -291,6 +321,8 @@ test('the days of a week tell what to sow and what is picked, with the names', a
       bed: 'Голямата леха',
     },
     {
+      work: 'spring-lettuce:harvest',
+      tick: null,
       day: '2027-03-20',
       kind: 'harvest',
       planting: 'spring-lettuce',
@@ -310,6 +342,207 @@ test('the days of a week tell what to sow and what is picked, with the names', a
       bed: 'Оранжерия запад',
     },
   ]);
+});
+
+interface Days {
+  events: Record<string, unknown>[];
+  chores: Record<string, unknown>[];
+  late: Record<string, unknown>[];
+}
+
+const worksOf = (list: Record<string, unknown>[]) => list.map(({ work }) => work);
+
+test('the days of a week tell its chores with the names of their beds, and who has done what', async () => {
+  store.tick('side-shoots:2027-05-17', '2027-05-20', { login: 'a@example.com', name: 'Гост' });
+  store.tick('middle-tomato:plant', '2027-05-16', THIS_COMPUTER);
+  const { chores } = await ask<Days>('read_days', { from: '2027-05-17', to: '2027-05-23' });
+  assert.deepEqual(chores, [
+    {
+      work: 'feeding:2027-05-17',
+      title: 'Подхрани зеленчуците',
+      beds: ['Оранжерия запад', 'Оранжерия изток'],
+      day: '2027-05-17',
+      until: '2027-05-23',
+      note: '',
+      tick: null,
+    },
+    {
+      work: 'side-shoots:2027-05-17',
+      title: 'Махни колтуците',
+      beds: ['Оранжерия запад', 'Кръгла леха запад'],
+      day: '2027-05-19',
+      until: '2027-05-23',
+      note: 'Сутрин, докато са малки.',
+      tick: { day: '2027-05-20', who: 'Гост' },
+    },
+  ]);
+  const { events } = await ask<Days>('read_days', { from: '2027-05-15', to: '2027-05-15' });
+  assert.deepEqual(events, [
+    {
+      work: 'middle-tomato:plant',
+      day: '2027-05-15',
+      kind: 'plant',
+      planting: 'middle-tomato',
+      crop: 'Домат',
+      variety: 'Есенна жарава',
+      bed: 'Кръгла леха запад',
+      count: 1,
+      tick: { day: '2027-05-16', who: 'този компютър' },
+    },
+  ]);
+});
+
+test('late are the works that ended in the sixty days before and have no tick', async () => {
+  const lateOn = async (day: string) => (await ask<Days>('read_days', { from: day, to: day })).late;
+  // The net may still be put up on the last day of April, so it is not late then.
+  assert.equal(worksOf(await lateOn('2027-04-30')).includes('hail-net'), false);
+  const late = await lateOn('2027-05-01');
+  assert.deepEqual(
+    late.find(({ work }) => work === 'cucumbers:plant'),
+    {
+      work: 'cucumbers:plant',
+      day: '2027-04-20',
+      until: '2027-04-20',
+      kind: 'plant',
+      planting: 'cucumbers',
+      crop: 'Краставица',
+      variety: 'Зелена лоза',
+      bed: 'Оранжерия изток',
+      count: 5,
+    },
+  );
+  assert.deepEqual(
+    late.find(({ work }) => work === 'hail-net'),
+    {
+      work: 'hail-net',
+      title: 'Опъни мрежата против градушка',
+      beds: [],
+      day: '2027-04-19',
+      until: '2027-04-30',
+      note: 'Остава до октомври.',
+    },
+  );
+
+  // It ended on the 30th of April, which is the sixtieth day before the 29th of June.
+  assert.equal(worksOf(await lateOn('2027-06-29')).includes('hail-net'), true);
+  assert.equal(worksOf(await lateOn('2027-06-30')).includes('hail-net'), false);
+
+  store.tick('hail-net', '2027-04-22', THIS_COMPUTER);
+  assert.deepEqual(
+    worksOf(await lateOn('2027-05-01')),
+    worksOf(late).filter((work) => work !== 'hail-net'),
+  );
+});
+
+test('late are also the works of the first days of the calendar', async () => {
+  const chore = SAMPLE.chores.find(({ id }) => id === 'side-shoots') as Chore;
+  importWith({ plantings: [], chores: [{ ...chore, from: '0000-01-01', to: '0000-01-09' }] });
+  // The sixty days before this one begin before the year 0.
+  const days = { from: '0000-01-20', to: '0000-01-20' };
+  const late = worksOf((await ask<Days>('read_days', days)).late);
+  assert.deepEqual(late, ['side-shoots:0000-01-01', 'side-shoots:0000-01-03']);
+  await ask('tick_work', { work: late[0], done: true, day: '0000-01-02' });
+  assert.deepEqual(worksOf((await ask<Days>('read_days', days)).late), ['side-shoots:0000-01-03']);
+});
+
+test('a tick of an owner without a display name tells nobody the login', async () => {
+  const login = 'owner@example.com';
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const params = { name, arguments: args };
+    const { status, body } = await post(
+      {
+        host: TAILNET,
+        'tailscale-user-login': login,
+        'mcp-protocol-version': '2025-06-18',
+      },
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }),
+    );
+    assert.equal(status, 200);
+    return body;
+  };
+  const answers = [
+    await call('tick_work', { work: 'thyme:plant', done: true }),
+    await call('read_days', { from: '2027-04-15', to: '2027-04-15' }),
+  ];
+  for (const answer of answers) {
+    assert.match(answer, /без име/);
+    assert.equal(answer.includes(login), false);
+  }
+});
+
+test('a work is ticked and unticked, and answered as in the days that have it', async () => {
+  // Later than the days of the ticks, because one of a day to come is refused.
+  fixToday();
+  const days = { from: '2027-04-15', to: '2027-04-20' };
+  const entry = async (list: 'events' | 'chores', work: string) =>
+    (await ask<Days>('read_days', days))[list].find((one) => one['work'] === work);
+  for (const [list, work] of [
+    ['events', 'thyme:plant'],
+    ['chores', 'hail-net'],
+  ] as const) {
+    const before = await entry(list, work);
+    assert.equal(before?.['tick'], null);
+    const done = await ask('tick_work', { work, done: true, day: '2026-04-16' });
+    assert.deepEqual(done, { ...before, tick: { day: '2026-04-16', who: 'този компютър' } });
+    assert.deepEqual(await entry(list, work), done);
+    // Again and on another day, which takes the place of the first one.
+    const again = await ask('tick_work', { work, done: true, day: '2026-04-17' });
+    assert.deepEqual(again, { ...before, tick: { day: '2026-04-17', who: 'този компютър' } });
+    assert.deepEqual(await ask('tick_work', { work, done: false }), before);
+    assert.deepEqual(await ask('tick_work', { work, done: false }), before);
+    assert.deepEqual(await entry(list, work), before);
+  }
+  assert.equal(store.read().version, 1);
+});
+
+test('a work without a day is done today where the server stands, and none on a later day', async (context) => {
+  keepTimeZone(context);
+  fixToday();
+  process.env['TZ'] = 'Pacific/Kiritimati';
+  const work = 'thyme:plant';
+  const { tick } = await ask<{ tick: unknown }>('tick_work', { work, done: true });
+  assert.deepEqual(tick, { day: '2027-04-15', who: 'този компютър' });
+
+  assert.deepEqual(await refused('tick_work', { work, done: true, day: '2027-04-16' }), {
+    error: 'invalid_arguments',
+    message: 'The arguments are wrong.',
+    errors: [{ at: 'day', text: 'this day is still to come' }],
+  });
+  assert.equal(store.read().ticks[0]?.day, '2027-04-15');
+});
+
+test('a tick is taken away whatever the day says, because it has no meaning then', async () => {
+  const work = 'thyme:plant';
+  // One to come, one that does not exist, and three that are no days at all.
+  for (const day of ['9999-12-31', '2027-02-29', 'yesterday', 20270415, null]) {
+    store.tick(work, '2027-04-15', THIS_COMPUTER);
+    const { tick } = await ask<{ tick: unknown }>('tick_work', { work, done: false, day });
+    assert.equal(tick, null, String(day));
+    assert.deepEqual(store.read().ticks, [], String(day));
+  }
+  // Only the day is without a meaning.
+  const { errors } = await refused('tick_work', { work, done: false, on: '2027-04-15' });
+  assert.deepEqual(
+    errors.map(({ at }) => at),
+    ['arguments'],
+  );
+});
+
+test('the schema of tick_work names its fields and what a day is', async () => {
+  const { tools } = await client.listTools();
+  const schema = tools.find(({ name }) => name === 'tick_work')?.inputSchema;
+  assert.equal(schema?.type, 'object');
+  assert.deepEqual(Object.keys(schema.properties ?? {}), ['work', 'done', 'day']);
+  assert.deepEqual(schema.required, ['work', 'done']);
+  assert.match(JSON.stringify(schema.properties?.['day']), /2027-04-15/);
+});
+
+test('a work that the garden does not have is refused with a code', async () => {
+  for (const done of [true, false]) {
+    const { error, message } = await refused('tick_work', { work: 'thyme:clear', done });
+    assert.equal(error, 'not_found');
+    assert.match(message, /thyme:clear/);
+  }
 });
 
 const THYME_TO_ROUND_EAST = {
@@ -415,7 +648,7 @@ test('one mistake among three operations writes nothing and is named by its thin
     assert.match(errors[0]?.text ?? '', text);
     assert.equal(known, undefined);
   }
-  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1 });
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1, ticks: [] });
 });
 
 test('an unknown id is answered with the ids of its list', async () => {
@@ -471,7 +704,7 @@ test('an operation that cannot be done is named by its thing, and the others are
     assert.match(refusal.errors[0]?.text ?? '', text);
     assert.deepEqual(refusal.known, known);
   }
-  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1 });
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1, ticks: [] });
 });
 
 test('every operation that names an unknown id is told at once', async () => {
@@ -579,9 +812,12 @@ test('a large ground is read page by page, with everything on one of them', asyn
   const crops = [...SAMPLE.crops, ...copiesOf(110, tomato)];
   const varieties = [...SAMPLE.varieties, ...copiesOf(150, SAMPLE.varieties[0])];
   const notes = [...SAMPLE.notes, ...copiesOf(240, SAMPLE.notes[0])];
-  importWith({ structures, beds, crops, varieties, notes });
+  const chores = [...SAMPLE.chores, ...copiesOf(260, SAMPLE.chores[0])];
+  importWith({ structures, beds, crops, varieties, notes, chores });
 
-  const pages = await pagesOf<Pick<Garden, 'structures' | 'beds'> & Ground>('read_garden');
+  const pages = await pagesOf<Pick<Garden, 'structures' | 'beds' | 'chores'> & Ground>(
+    'read_garden',
+  );
   assert.ok(pages.length > 1);
   for (const page of pages) {
     assert.ok(page.structures.length <= 100);
@@ -589,7 +825,12 @@ test('a large ground is read page by page, with everything on one of them', asyn
     assert.ok(page.crops.length <= 100);
     assert.ok(page.crops.flatMap((crop) => crop.varieties).length <= 100);
     assert.ok(page.notes.length <= 100);
+    assert.ok(page.chores.length <= 100);
   }
+  assert.deepEqual(
+    pages.flatMap((page) => page.chores),
+    chores,
+  );
   assert.deepEqual(
     pages.flatMap((page) => page.notes.map(({ id }) => id)),
     notes.map(({ id }) => id),
@@ -639,16 +880,17 @@ test('plantings and days beyond the first hundred are read page by page', async 
     all,
   );
 
-  interface Days {
+  interface Plantings {
     events: { planting: string }[];
     picked: { planting: string }[];
   }
-  const planted = await pagesOf<Days>('read_days', { from: '2028-04-15', to: '2028-04-15' });
+  const planted = await pagesOf<Plantings>('read_days', { from: '2028-04-15', to: '2028-04-15' });
   assert.deepEqual(
     planted.flatMap(({ events }) => events.map(({ planting }) => planting)),
     all,
   );
-  const picked = await pagesOf<Days>('read_days', { from: '2028-06-10', to: '2028-06-10' });
+  // More than sixty days after the planting, so that no list is longer than that of what is picked.
+  const picked = await pagesOf<Plantings>('read_days', { from: '2028-06-20', to: '2028-06-20' });
   assert.deepEqual(
     picked.map((page) => page.picked.length),
     [100, 100, 30],
@@ -659,8 +901,44 @@ test('plantings and days beyond the first hundred are read page by page', async 
   );
 });
 
+test('chores and late works beyond the first hundred are read page by page', async () => {
+  const chore = { ...(SAMPLE.chores[0] as Chore), from: '2027-05-03', to: '2027-05-16' };
+  const chores = copiesOf(130, chore);
+  importWith({ plantings: [], chores });
+  const days = { from: '2027-05-10', to: '2027-05-10' };
+  const pages = await pagesOf<Days>('read_days', days);
+  assert.deepEqual(
+    pages.map((page) => [page.chores.length, page.late.length]),
+    [
+      [100, 100],
+      [30, 30],
+    ],
+  );
+  assert.deepEqual(
+    pages.flatMap((page) => worksOf(page.chores)),
+    chores.map(({ id }) => `${id}:2027-05-10`),
+  );
+  assert.deepEqual(
+    pages.flatMap((page) => worksOf(page.late)),
+    chores.map(({ id }) => `${id}:2027-05-03`),
+  );
+});
+
+test('a page of late works is refused after a tick of one of them, so that none is missed', async () => {
+  const chore = { ...(SAMPLE.chores[0] as Chore), from: '2027-05-03', to: '2027-05-16' };
+  importWith({ plantings: [], chores: copiesOf(130, chore) });
+  const days = { from: '2027-05-10', to: '2027-05-10' };
+  const { next } = await ask<{ next: string }>('read_days', days);
+  // This one is not late yet, so the places of the late ones stay.
+  store.tick('more-0:2027-05-10', '2027-05-10', THIS_COMPUTER);
+  assert.equal((await ask<Days>('read_days', { ...days, next })).late.length, 30);
+  store.tick('more-0:2027-05-03', '2027-05-10', THIS_COMPUTER);
+  assert.equal((await refused('read_days', { ...days, next })).error, 'page_expired');
+});
+
 test('a page of a garden that has changed since is refused, so that nothing is missed', async () => {
-  importWith({ structures: copiesOf(101, SAMPLE.structures[0]), beds: [], plantings: [] });
+  const structures = copiesOf(101, SAMPLE.structures[0]);
+  importWith({ structures, beds: [], plantings: [], chores: [] });
   const { next } = await ask<{ next: string }>('read_garden');
   store.change([{ do: 'garden', fields: { name: 'Нова градина' } }], {
     who: THIS_COMPUTER,
@@ -673,7 +951,7 @@ test('a page of a garden that has changed since is refused, so that nothing is m
     errors: [
       {
         at: 'next',
-        text: 'The garden has changed since that answer. Start the reading again without "next".',
+        text: 'The garden or its ticks have changed since that answer. Start the reading again without "next".',
       },
     ],
   });
@@ -703,6 +981,8 @@ test('without a garden the tools say so', async () => {
     ['read_plantings', {}],
     ['read_days', { from: '2027-04-01', to: '2027-04-07' }],
     ['read_note', { id: 'plan-2027' }],
+    ['tick_work', { work: 'thyme:plant', done: true }],
+    ['tick_work', { work: 'thyme:plant', done: false }],
   ] as const) {
     assert.equal((await refused(name, args)).error, 'no_garden');
   }
@@ -760,12 +1040,17 @@ test('days are read for at most 92 of them and not backwards', async () => {
 });
 
 test('arguments outside their limits are refused with their names', async () => {
+  // The day of the tick below is wrong because it does not exist, and not because it is to come.
+  fixToday();
   for (const [name, args, at] of [
     ['list_changes', { limit: 101 }, 'limit'],
     ['undo_change', {}, 'number'],
     ['read_garden', { bed: 'crate-1' }, 'arguments'],
     ['read_note', {}, 'id'],
     ['read_note', { id: 'plan-2027', next: '1-0' }, 'arguments'],
+    ['tick_work', { done: true }, 'work'],
+    ['tick_work', { work: 'thyme:plant' }, 'done'],
+    ['tick_work', { work: 'thyme:plant', done: true, day: '2026-02-29' }, 'day'],
     ['change_garden', { summary: 'Промяна.', operations: [] }, 'operations'],
     [
       'change_garden',

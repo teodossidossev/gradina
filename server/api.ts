@@ -1,7 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { z } from 'zod';
+import type { Day } from '../shared/day.ts';
+import { day } from '../shared/garden.ts';
+import type { Tick } from '../shared/works.ts';
 import type { CopyTry } from './copies.ts';
 import { StoreError, type Change, type Store } from './store.ts';
-import { mayChange, type Visitor } from './visitor.ts';
+import { mayChange, mayTick, mayUntick, type Visitor } from './visitor.ts';
 
 export interface Health {
   // The commit of the installed release, or null when the site runs from a checkout.
@@ -35,6 +39,8 @@ const REFUSALS: Partial<Record<StoreError['code'], string>> = {
   breaks_rules: 'Ако върнеш тази промяна, в градината ще има грешки.',
 };
 
+const tickBody = z.strictObject({ day: day.optional() });
+
 export function gardenApi({ store, health }: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
 
@@ -47,17 +53,22 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
     // Node leaves the body out of the answer to a HEAD.
     const method = request.method === 'HEAD' ? 'GET' : request.method;
     const undo = /^\/api\/changes\/([^/]+)\/undo$/.exec(pathname);
+    const tick = /^\/api\/ticks\/([^/]+)$/.exec(pathname);
     if (method === 'POST' && undo !== null) {
       await answerUndo(request, response, visitor, String(undo[1]));
+    } else if (method === 'PUT' && tick !== null) {
+      await answerTick(request, response, visitor, String(tick[1]));
+    } else if (method === 'DELETE' && tick !== null) {
+      answerUntick(request, response, String(tick[1]));
     } else if (method === 'GET' && pathname === '/api/health') {
       sendJson(response, 200, { ok: true, ...health?.() });
     } else if (method === 'GET' && pathname === '/api/garden') {
-      const { garden, version } = store.read();
+      const { garden, version, ticks } = store.read();
       const { name, owner } = visitor;
       if (garden === null) {
         sendJson(response, 404, { error: 'no_garden' });
       } else {
-        sendJson(response, 200, { garden, version, visitor: { name, owner } });
+        sendJson(response, 200, { garden, version, ticks, visitor: { name, owner } });
       }
     } else if (method === 'GET' && pathname === '/api/changes') {
       sendJson(response, 200, { changes: store.changes(CHANGES_SHOWN) });
@@ -83,7 +94,7 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
       sendJson(response, 413, { error: 'too_large' });
       return;
     }
-    if (!isJson(body)) {
+    if (jsonOf(body) === undefined) {
       sendJson(response, 400, { error: 'bad_request' });
       return;
     }
@@ -100,6 +111,64 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
       return;
     }
     sendJson(response, 200, change);
+  }
+
+  async function answerTick(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+    part: string,
+  ): Promise<void> {
+    if (!mayTick(request.headers)) {
+      sendJson(response, 403, { error: 'forbidden' });
+      return;
+    }
+    const body = await readBody(request);
+    if (body === null) {
+      sendJson(response, 413, { error: 'too_large' });
+      return;
+    }
+    const now = today();
+    const wanted = tickBody.safeParse(jsonOf(body));
+    const doneOn = wanted.data?.day ?? now;
+    if (!wanted.success || doneOn > now) {
+      sendJson(response, 400, { error: 'bad_request' });
+      return;
+    }
+    const work = decoded(part);
+    if (work === null) {
+      sendJson(response, 404, { error: 'not_found' });
+      return;
+    }
+    let tick: Tick;
+    try {
+      const { login, name } = visitor;
+      tick = store.tick(work, doneOn, { login, name });
+    } catch (error) {
+      sendRefusal(response, error);
+      return;
+    }
+    sendJson(response, 200, tick);
+  }
+
+  function answerUntick(request: IncomingMessage, response: ServerResponse, part: string): void {
+    if (!mayUntick(request.headers)) {
+      sendJson(response, 403, { error: 'forbidden' });
+      return;
+    }
+    const work = decoded(part);
+    if (work === null) {
+      sendJson(response, 404, { error: 'not_found' });
+      return;
+    }
+    try {
+      store.untick(work);
+    } catch (error) {
+      sendRefusal(response, error);
+      return;
+    }
+    response.writeHead(204, { 'cache-control': 'no-store' });
+    response.end();
   }
 
   return { handle, close: () => listeners.close() };
@@ -143,12 +212,28 @@ export async function readBody(request: IncomingMessage): Promise<string | null>
   return size <= MAX_BODY_BYTES ? Buffer.concat(chunks).toString() : null;
 }
 
-function isJson(text: string): boolean {
+// In the time zone of this computer.
+export function today(): Day {
+  const now = new Date();
+  const two = (part: number): string => String(part).padStart(2, '0');
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+// Undefined when the text is no JSON.
+function jsonOf(text: string): unknown {
   try {
-    JSON.parse(text);
-    return true;
+    return JSON.parse(text);
   } catch {
-    return false;
+    return undefined;
+  }
+}
+
+// Null when this part of an address cannot be decoded.
+function decoded(part: string): string | null {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return null;
   }
 }
 
@@ -158,9 +243,11 @@ function listenersOf(store: Store) {
   const open = new Set<ServerResponse>();
   let stop = (): void => undefined;
   let closed = false;
-  let dataVersion = 0;
-  // The last change that the open lines know of.
+  // Null when the lines may not know of everything, so that the next poll asks in any case.
+  let dataVersion: number | null = null;
+  // The last change that the open lines know of, and the mark of the ticks that they know of.
   let told = 0;
+  let toldTicks = '';
 
   const lastNumber = (): number => store.changes(1)[0]?.number ?? 0;
 
@@ -170,11 +257,34 @@ function listenersOf(store: Store) {
     }
   };
 
+  const sendChange = (version: number): void =>
+    send(`event: change\ndata: ${JSON.stringify({ version })}`);
+
   // The numbers have no gaps, so those between are changes of another process not told yet.
   const tellUpTo = (last: number): void => {
     while (told < last) {
       told++;
-      send(`event: change\ndata: ${JSON.stringify({ version: told })}`);
+      sendChange(told);
+    }
+  };
+
+  // A tick has no number, so the last one comes again for it.
+  const tell = (last: number): void => {
+    tellUpTo(last);
+    const mark = store.tickMark();
+    if (mark !== toldTicks) {
+      sendChange(told);
+      toldTicks = mark;
+    }
+  };
+
+  const tellOwn = (last: number): void => {
+    try {
+      tell(last);
+    } catch (error) {
+      // What the store tells of is written already, so whoever wrote it must not get this error.
+      console.error(error);
+      dataVersion = null;
     }
   };
 
@@ -182,7 +292,7 @@ function listenersOf(store: Store) {
     try {
       const now = store.dataVersion();
       if (now !== dataVersion) {
-        tellUpTo(lastNumber());
+        tell(lastNumber());
         // Only now, so that a failed read is tried again.
         dataVersion = now;
       }
@@ -195,11 +305,12 @@ function listenersOf(store: Store) {
   const start = (): void => {
     dataVersion = store.dataVersion();
     told = lastNumber();
+    toldTicks = store.tickMark();
     const timers = [
       setInterval(poll, POLL_MS),
       setInterval(() => send(': still here'), COMMENT_MS),
     ];
-    const endOwn = store.onChange(tellUpTo);
+    const endOwn = store.onChange(tellOwn);
     stop = () => {
       timers.forEach((timer) => clearInterval(timer));
       endOwn();

@@ -110,11 +110,11 @@ function writeCopy(data: string, folder: string, night: Day): Day | null {
   const before = days.findLast((day) => day < night) ?? null;
   const garden = openToRead(join(data, 'garden.sqlite'));
   try {
-    const change = lastChange(garden);
-    if (change === null) {
+    const state = stateOf(garden);
+    if (state === null) {
       return null;
     }
-    if (before !== null && isCopyOf(change, join(folder, nameOf(before)))) {
+    if (before !== null && isCopyOf(state, join(folder, nameOf(before)))) {
       return before;
     }
     writeWhole(garden, folder, nameOf(night));
@@ -167,7 +167,7 @@ function checkStanding(file: string): void {
   }
 }
 
-function checkCopy(file: string): LastChange {
+function checkCopy(file: string): State {
   const copy = openToRead(file);
   try {
     const rows = copy.prepare('PRAGMA integrity_check').all() as { integrity_check: string }[];
@@ -175,11 +175,11 @@ function checkCopy(file: string): LastChange {
     if (problem !== undefined) {
       throw new Error(`the copy is not sound: ${problem}`);
     }
-    const change = lastChange(copy);
-    if (change === null) {
+    const state = stateOf(copy);
+    if (state === null) {
       throw new Error('the copy has no garden');
     }
-    return change;
+    return state;
   } finally {
     copy.close();
   }
@@ -225,20 +225,33 @@ function nameOf(day: Day): string {
   return `garden-${day}.sqlite`;
 }
 
-interface LastChange {
-  number: number;
-  at: string;
+// What tells one state of the file from another.
+interface State {
+  // The number alone is not enough: a garden that was put back gives the same numbers once more.
+  change: unknown;
+  // Whole, because a tick is no change and has no number.
+  ticks: unknown[];
 }
 
-// The number alone is not enough: a garden that was put back gives the same numbers once more.
-function lastChange(database: DatabaseSync): LastChange | null {
-  const row = database.prepare('SELECT number, at FROM changes ORDER BY number DESC LIMIT 1').get();
-  return (row as LastChange | undefined) ?? null;
+// Null while there is no garden.
+function stateOf(database: DatabaseSync): State | null {
+  const change = database
+    .prepare('SELECT number, at FROM changes ORDER BY number DESC LIMIT 1')
+    .get();
+  return change === undefined ? null : { change, ticks: ticksOf(database) };
 }
 
-function isCopyOf(change: LastChange, file: string): boolean {
+// A copy from before the ticks has no such table.
+function ticksOf(database: DatabaseSync): unknown[] {
+  const table = database
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'ticks'")
+    .get();
+  return table === undefined ? [] : database.prepare('SELECT * FROM ticks ORDER BY work').all();
+}
+
+function isCopyOf(state: State, file: string): boolean {
   try {
-    return isDeepStrictEqual(checkCopy(file), change);
+    return isDeepStrictEqual(checkCopy(file), state);
   } catch {
     // What is not sound protects nothing, so there has to be a new one.
     return false;
