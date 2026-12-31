@@ -23,6 +23,7 @@ const asked = (number: number, more: Partial<ChatQuestion> = {}): ChatQuestion =
   number,
   at: '2027-04-15T09:30:00.000Z',
   question: `Въпрос ${number}`,
+  assistant: 'codex',
   state: 'waiting',
   answer: null,
   newConversation: false,
@@ -767,22 +768,39 @@ describe('ChatPage', () => {
   });
 
   describe('a failure', () => {
-    const LOGIN =
+    const LOGIN_OF_CODEX =
       'Входът на Codex е изтекъл. На компютъра, на който върви сайтът, отвори терминал и напиши codex login.';
-    for (const [reason, told] of [
-      ['missing', 'Програмата Codex липсва на компютъра, на който върви сайтът.'],
-      ['login', LOGIN],
-      ['limit', 'Лимитът на Codex свърши. Попитай пак, когато се поднови.'],
-      ['other', FAILED],
+    const LOGIN_OF_CLAUDE =
+      'Входът на Claude е изтекъл. На компютъра, на който върви сайтът, отвори терминал, напиши claude и после /login.';
+    for (const [assistant, reason, told] of [
+      ['codex', 'missing', 'Програмата Codex липсва на компютъра, на който върви сайтът.'],
+      ['codex', 'login', LOGIN_OF_CODEX],
+      ['codex', 'limit', 'Лимитът на Codex свърши. Попитай пак, когато се поднови.'],
+      ['codex', 'other', FAILED],
+      ['claude', 'missing', 'Програмата Claude липсва на компютъра, на който върви сайтът.'],
+      ['claude', 'login', LOGIN_OF_CLAUDE],
+      ['claude', 'limit', 'Лимитът на Claude свърши. Попитай пак, когато се поднови.'],
+      ['claude', 'other', FAILED],
     ] as const) {
-      it(`has the words of its reason, on the page and for a screen reader: ${reason}`, async () => {
-        await open([asked(1)]);
+      it(`has the words of its reason, on the page and for a screen reader: ${reason} of ${assistant}`, async () => {
+        await open([asked(1, { assistant })]);
         await pass(2000);
-        await tell([asked(1, { state: 'failed', reason })]);
+        await tell([asked(1, { assistant, state: 'failed', reason })]);
         expect(textsOf('p', rows()[0])).toEqual([`${told} Попитай пак`]);
         expect(textsOf('.visually-hidden[role="status"]')).toEqual([told]);
       });
     }
+
+    it('names the assistant that was asked, also when another one was asked after it', async () => {
+      await open([
+        asked(1, { assistant: 'codex', state: 'failed', reason: 'missing' }),
+        asked(2, { assistant: 'claude', state: 'failed', reason: 'missing' }),
+      ]);
+      expect(rows().map((row) => /Codex|Claude/.exec(plain(row))?.[0])).toEqual([
+        'Codex',
+        'Claude',
+      ]);
+    });
   });
 
   describe('a new conversation', () => {

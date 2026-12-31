@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import type { FailureReason } from '../shared/chat.ts';
+import type { Assistant, FailureReason } from '../shared/chat.ts';
 import type { Day } from '../shared/day.ts';
 import { gardenSchema, type Garden } from '../shared/garden.ts';
 import { checkGarden, LISTS, type Finding, type List } from '../shared/rules.ts';
@@ -70,7 +70,7 @@ export interface KeptQuestion {
   at: string;
   question: string;
   // The program that was asked.
-  assistant: 'codex';
+  assistant: Assistant;
   // The id of its conversation, or null until the program has told it.
   conversation: string | null;
   // Whether the program was started with it for a new conversation.
@@ -128,8 +128,8 @@ export interface Store {
   changeQuestion(number: number, fields: QuestionChange): void;
   // The number of the first question of all that has an answer, or null.
   firstAnswered(): number | null;
-  // The newest id of a conversation that is kept, or null.
-  lastConversation(): string | null;
+  // The newest id of a conversation that is kept, with the assistant that knows it, or null.
+  lastConversation(): { id: string; assistant: Assistant } | null;
   close(): void;
 }
 
@@ -542,14 +542,18 @@ class SqliteStore implements Store {
     return (row as { number: number | null }).number;
   }
 
-  lastConversation(): string | null {
+  lastConversation(): { id: string; assistant: Assistant } | null {
     const row = this.#database
       .prepare(
-        `SELECT json ->> '$.conversation' AS id FROM questions
-         WHERE id IS NOT NULL ORDER BY number DESC LIMIT 1`,
+        `SELECT number, json FROM questions
+         WHERE json ->> '$.conversation' IS NOT NULL ORDER BY number DESC LIMIT 1`,
       )
-      .get() as { id: string } | undefined;
-    return row?.id ?? null;
+      .get() as QuestionRow | undefined;
+    if (row === undefined) {
+      return null;
+    }
+    const { conversation, assistant } = questionOf(row);
+    return conversation === null ? null : { id: conversation, assistant };
   }
 
   close(): void {
@@ -804,8 +808,12 @@ function thingOf({ list, id, place, json }: ThingRow): Thing {
   return { list, id, place, value: JSON.parse(json) as object };
 }
 
-// What a question of an older release does not have.
-const ADDED_LATER: Pick<KeptQuestion, 'reason' | 'changes'> = { reason: null, changes: [] };
+// What a question of an older release may not have. Such a one was asked of Codex.
+const ADDED_LATER: Pick<KeptQuestion, 'assistant' | 'reason' | 'changes'> = {
+  assistant: 'codex',
+  reason: null,
+  changes: [],
+};
 
 function questionOf({ number, json }: QuestionRow): KeptQuestion {
   return { ...ADDED_LATER, ...(JSON.parse(json) as Omit<KeptQuestion, 'number'>), number };
