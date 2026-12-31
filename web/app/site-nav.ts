@@ -31,6 +31,12 @@ import { RouterLink } from '@angular/router';
         [attr.aria-current]="page() === 'notes' ? 'page' : null"
         >Записки</a
       >
+      <a
+        routerLink="/chat"
+        [queryParams]="position()"
+        [attr.aria-current]="page() === 'chat' ? 'page' : null"
+        >Чат</a
+      >
     </nav>
   `,
   styles: `
@@ -63,16 +69,16 @@ import { RouterLink } from '@angular/router';
       color: var(--ink);
     }
 
-    /* The four links stand in one row at 360 px. */
+    /* The five links stand in one row at 360 px. */
     @media (max-width: 699.98px) {
       nav {
-        gap: var(--space-4);
+        gap: var(--space-3);
       }
     }
   `,
 })
 export class SiteNav {
-  readonly page = input.required<'map' | 'calendar' | 'crops' | 'notes'>();
+  readonly page = input.required<'map' | 'calendar' | 'crops' | 'notes' | 'chat'>();
   // The day and the bed of the map, which every link keeps. Null for what is not chosen.
   readonly day = input<string | null>(null);
   readonly bed = input<string | null>(null);

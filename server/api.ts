@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { checkQuestion, type Conversation } from '../shared/chat.ts';
 import { LEAST_WISH_KG, MOST_WISH_KG } from '../shared/crops.ts';
 import type { Day } from '../shared/day.ts';
 import { day, gardenSchema, type Garden, type Planting } from '../shared/garden.ts';
 import { withRoots } from '../shared/roots.ts';
 import type { Tick } from '../shared/works.ts';
+import { gardenChat, type ChatOptions, type ChatRefusal, type GardenChat } from './chat.ts';
 import type { CopyTry } from './copies.ts';
 import { StoreError, type Actor, type Change, type ChangeResult, type Store } from './store.ts';
 import { mayChange, mayTick, mayUntick, type Visitor } from './visitor.ts';
@@ -20,12 +22,14 @@ export interface ApiOptions {
   store: Store;
   // What the health check tells besides that the site answers.
   health?: () => Health;
+  // Without it the site has no chat, and `/api/chat` is an address that is not known.
+  chat?: ChatOptions;
 }
 
 export interface GardenApi {
   // Answers every address under `/api/`, for a visitor whose host is known already.
   handle(request: IncomingMessage, response: ServerResponse, visitor: Visitor): Promise<void>;
-  // Ends the open lines of `/api/events`.
+  // Ends the open lines of `/api/events` and the assistant that is answering.
   close(): void;
 }
 
@@ -51,9 +55,13 @@ const wishBody = z.strictObject({
   kg: z.number().min(LEAST_WISH_KG).max(MOST_WISH_KG).nullable(),
 });
 const rootsBody = z.strictObject({ count: gardenSchema.shape.plantings.element.shape.count });
+const chatBody = z.strictObject({ question: z.string() });
 
-export function gardenApi({ store, health }: ApiOptions): GardenApi {
+const CHAT_REFUSALS: Record<ChatRefusal, number> = { closing: 503, no_garden: 404, busy: 409 };
+
+export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
+  const chat = chatOptions && gardenChat(store, chatOptions);
 
   async function handle(
     request: IncomingMessage,
@@ -92,6 +100,11 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
       }
     } else if (method === 'GET' && pathname === '/api/changes') {
       sendJson(response, 200, { changes: store.changes(CHANGES_SHOWN) });
+    } else if (method === 'GET' && pathname === '/api/chat' && chat !== undefined) {
+      const conversation: Conversation = { questions: chat.questions(), owner: visitor.owner };
+      sendJson(response, 200, conversation);
+    } else if (method === 'POST' && pathname === '/api/chat' && chat !== undefined) {
+      await answerQuestion(request, response, visitor, chat);
     } else if (request.method === 'GET' && pathname === '/api/events') {
       listeners.add(response);
     } else {
@@ -343,7 +356,44 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
     sendNothing(response);
   }
 
-  return { handle, close: () => listeners.close() };
+  function close(): void {
+    listeners.close();
+    chat?.close();
+  }
+
+  return { handle, close };
+}
+
+// Answers as soon as the question is kept. The page asks for the answer later.
+async function answerQuestion(
+  request: IncomingMessage,
+  response: ServerResponse,
+  visitor: Visitor,
+  chat: GardenChat,
+): Promise<void> {
+  if (!mayChange(request.headers, visitor)) {
+    sendJson(response, 403, { error: 'forbidden' });
+    return;
+  }
+  // Before the body, because a connection that is gone after it has no port any more.
+  const { localPort } = request.socket;
+  const body = await readBody(request);
+  if (body === null) {
+    sendJson(response, 413, { error: 'too_large' });
+    return;
+  }
+  const wanted = chatBody.safeParse(jsonOf(body));
+  const question = wanted.success ? checkQuestion(wanted.data.question).question : null;
+  if (question === null || localPort === undefined) {
+    sendJson(response, 400, { error: 'bad_request' });
+    return;
+  }
+  const kept = chat.ask(question, localPort);
+  if (typeof kept === 'string') {
+    sendJson(response, CHAT_REFUSALS[kept], { error: kept });
+    return;
+  }
+  sendJson(response, 200, kept);
 }
 
 export function sendJson(response: ServerResponse, status: number, body: unknown): void {

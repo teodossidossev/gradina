@@ -21,7 +21,7 @@ try {
 const { port, data, hosts, owners, commit } = settings;
 const copies = nightlyCopies({ data, folder: settings.copies, now: () => new Date() });
 const health = () => ({ commit, copy: copies.newest() });
-const server = siteServer({ web, store, hosts, owners, health });
+const server = siteServer({ web, store, hosts, owners, health, chat: { folder: data } });
 
 // Only this machine reaches the port. Everybody else comes through `tailscale serve`.
 server.listen(port, '127.0.0.1', () => {

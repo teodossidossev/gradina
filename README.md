@@ -31,13 +31,13 @@ npm start        # the garden is at http://127.0.0.1:8791/api/garden
 
 The settings are environment variables:
 
-| Name             | Default                  | Meaning                                                                                                      |
-| ---------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `GRADINA_PORT`   | `8791`                   | The port on 127.0.0.1                                                                                        |
-| `GRADINA_DATA`   | `~/.local/share/gradina` | The folder of the data, as an absolute path                                                                  |
-| `GRADINA_COPIES` | `copies` in that folder  | The folder of the nightly copies, as an absolute path                                                        |
-| `GRADINA_HOSTS`  | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)                      |
-| `GRADINA_OWNERS` | empty                    | The Tailscale logins that may change the garden, with commas. Every other login reads it and ticks off works |
+| Name             | Default                  | Meaning                                                                                                                            |
+| ---------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `GRADINA_PORT`   | `8791`                   | The port on 127.0.0.1                                                                                                              |
+| `GRADINA_DATA`   | `~/.local/share/gradina` | The folder of the data, as an absolute path                                                                                        |
+| `GRADINA_COPIES` | `copies` in that folder  | The folder of the nightly copies, as an absolute path                                                                              |
+| `GRADINA_HOSTS`  | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)                                            |
+| `GRADINA_OWNERS` | empty                    | The Tailscale logins that may change the garden and ask in the chat, with commas. Every other login reads both and ticks off works |
 
 Only this computer reaches the port, and whoever uses this computer itself counts as an owner. For
 your other devices see [below](#open-it-on-your-other-devices).
@@ -53,9 +53,10 @@ deploy/install.sh
 
 Settings go into `~/.config/gradina/env`, one `NAME=value` on each line. After a change of the port or
 of a folder run `deploy/install.sh` again, because the service may write only to the folders that it
-was installed with. Neither the data nor the copies can be where the installation removes files, such
-as in `~/.local/lib/gradina`, nor in `/tmp` or `/var/tmp`, which the service sees as empty folders of
-its own. After any other change this is enough:
+was installed with, and to `~/.codex` for [the chat](#ask-on-the-site). Neither the data nor the
+copies can be where the installation removes files, such as in `~/.local/lib/gradina`, nor in `/tmp`
+or `/var/tmp`, which the service sees as empty folders of its own. After any other change this is
+enough:
 
 ```bash
 systemctl --user restart gradina
@@ -95,8 +96,9 @@ GRADINA_OWNERS=you@example.com
 ### Put a copy back
 
 Each night after 3 o'clock the site copies the garden's file to `garden-2027-04-15.sqlite` in the
-folder of the copies, unless nothing has changed since the newest one. The last 30 copies stay, and
-of the older ones the first of each month. A folder of your own for them has to be on a disk that
+folder of the copies, unless nothing has changed since the newest one. New questions in the chat alone
+make no copy, but every copy has the conversation up to its night. The last 30 copies stay, and of the
+older ones the first of each month. A folder of your own for them has to be on a disk that
 knows hard links, so not on one with FAT or exFAT.
 
 To put a copy back, write your folder of the data and the copy into the first two lines, and run the
@@ -137,6 +139,9 @@ It stops at the first step that fails. Until the service is stopped, nothing has
 the service stays stopped, and the garden from before is in `garden.sqlite` or in the new `before-…`
 folder. The files `-wal` and `-shm` belong to the old `garden.sqlite` and would damage the copy. When
 `garden.sqlite` itself is gone, restart the service first: it makes an empty one.
+
+The conversation of the chat comes back with the copy, as it was that night. Codex keeps its own memory
+of it in `~/.codex`, so it may still remember what was said after that.
 
 ## Describe your garden
 
@@ -260,6 +265,28 @@ Then ask in your own words, for example:
 - “Move the thyme to the round bed in the east.”
 
 The assistant tells you the number of every change. To take one back, say “undo change 12”.
+
+### Ask on the site
+
+The page „Чат“ asks [Codex](https://github.com/openai/codex) on the computer of the site, which reads
+and changes the garden through the same MCP server and can search the web. The site uses the login of
+the user who runs it. Install Codex with the Node.js that runs the site, because the site looks for it
+beside that one first, and log in before you restart the service:
+
+```bash
+npm install --global @openai/codex
+codex login
+systemctl --user restart gradina
+```
+
+- An owner asks, and every other login reads the conversation. There is one for the whole site, and it
+  is kept in the garden's file.
+- One question is answered at a time, within 3 minutes. The page may be closed meanwhile.
+- The assistant has the instruction to tell you about a large change first and to make it only after you
+  have written „да“. Nothing in the site enforces that, but every change can be taken back.
+- The service may write to its data, its copies and `~/.codex`, where Codex has its login and its
+  conversations. When `~/.codex` was missing at the start of the service, restart it after the login.
+- When a question gets no answer, `journalctl --user -u gradina` tells why.
 
 ## Work on it
 
