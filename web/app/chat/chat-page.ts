@@ -15,6 +15,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import {
   checkQuestion,
   LONGEST_QUESTION,
+  type Assistant,
   type ChatQuestion,
   type FailureReason,
   type QuestionState,
@@ -24,12 +25,22 @@ import { partsOf } from '../notes/markdown';
 import { SiteNav } from '../site-nav';
 import { ChatData } from './chat-data';
 
-const FAILURES: Record<FailureReason, string> = {
-  missing: 'Програмата Codex липсва на компютъра, на който върви сайтът.',
-  login:
-    'Входът на Codex е изтекъл. На компютъра, на който върви сайтът, отвори терминал и напиши codex login.',
-  limit: 'Лимитът на Codex свърши. Попитай пак, когато се поднови.',
-  other: 'Помощникът не успя да отговори.',
+const FAILED = 'Помощникът не успя да отговори.';
+const FAILURES: Record<Assistant, Record<FailureReason, string>> = {
+  codex: {
+    missing: 'Програмата Codex липсва на компютъра, на който върви сайтът.',
+    login:
+      'Входът на Codex е изтекъл. На компютъра, на който върви сайтът, отвори терминал и напиши codex login.',
+    limit: 'Лимитът на Codex свърши. Попитай пак, когато се поднови.',
+    other: FAILED,
+  },
+  claude: {
+    missing: 'Програмата Claude липсва на компютъра, на който върви сайтът.',
+    login:
+      'Входът на Claude е изтекъл. На компютъра, на който върви сайтът, отвори терминал, напиши claude и после /login.',
+    limit: 'Лимитът на Claude свърши. Попитай пак, когато се поднови.',
+    other: FAILED,
+  },
 };
 const WORDS: Record<Exclude<QuestionState, 'answered' | 'failed'>, string> = {
   waiting: 'Мисли…',
@@ -182,11 +193,11 @@ export class ChatPage {
 }
 
 // What stands in the place of an answer, or null when there is one.
-function wordsFor({ state, reason }: ChatQuestion): string | null {
+function wordsFor({ state, assistant, reason }: ChatQuestion): string | null {
   if (state === 'answered') {
     return null;
   }
-  return state === 'failed' ? FAILURES[reason ?? 'other'] : WORDS[state];
+  return state === 'failed' ? FAILURES[assistant][reason ?? 'other'] : WORDS[state];
 }
 
 const goToEnd = (): void =>

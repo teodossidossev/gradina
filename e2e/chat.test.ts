@@ -5,6 +5,7 @@ const questionOf = (number: number, question: string, answer: string | null): Ch
   number,
   at: '2027-04-15T09:30:00.000Z',
   question,
+  assistant: 'codex',
   state: answer === null ? 'waiting' : 'answered',
   answer,
   newConversation: false,

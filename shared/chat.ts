@@ -1,3 +1,6 @@
+// The programs that can answer. The setting of the site chooses one of them.
+export type Assistant = 'codex' | 'claude';
+
 // `interrupted`: the server that asked is gone, so no answer will come.
 export type QuestionState = 'waiting' | 'answered' | 'failed' | 'interrupted';
 
@@ -19,6 +22,8 @@ export interface ChatQuestion {
   // When it was asked, as ISO 8601 in UTC.
   at: string;
   question: string;
+  // The one that was asked, which need not be the one that the site asks now.
+  assistant: Assistant;
   state: QuestionState;
   // Markdown, or null while there is none.
   answer: string | null;

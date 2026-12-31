@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, test } from 'node:test';
+import type { Assistant } from '../shared/chat.ts';
 import {
   gardenSchema,
   type Bed,
@@ -904,7 +905,36 @@ test('the newest conversation is the last id that was told, whatever came after 
       store.changeQuestion(number, { conversation: id, failed: true });
     }
   }
-  assert.equal(store.lastConversation(), 'b');
+  assert.deepEqual(store.lastConversation(), { id: 'b', assistant: 'codex' });
+});
+
+test('a question keeps the assistant that was asked, and the newest conversation tells its own', () => {
+  const of = (assistant: Assistant, conversation: string | null): void => {
+    const { number } = store.addQuestion({ question: 'Кога садя?', assistant });
+    if (conversation !== null) {
+      store.changeQuestion(number, { conversation });
+    }
+  };
+  of('codex', 'a');
+  of('claude', 'b');
+  of('codex', null);
+  store.close();
+  store = openStore(folder);
+  assert.deepEqual(
+    store.questions(50).map(({ assistant }) => assistant),
+    ['codex', 'claude', 'codex'],
+  );
+  assert.deepEqual(store.lastConversation(), { id: 'b', assistant: 'claude' });
+});
+
+test('a question that is kept without its assistant was asked of Codex', () => {
+  const { number } = store.addQuestion({ question: 'Кога садя?', assistant: 'claude' });
+  store.changeQuestion(number, { conversation: 'a' });
+  inFile(join(folder, 'garden.sqlite'), (database) =>
+    database.exec("UPDATE questions SET json = json_remove(json, '$.assistant')"),
+  );
+  assert.equal(store.questions(1)[0]?.assistant, 'codex');
+  assert.deepEqual(store.lastConversation(), { id: 'a', assistant: 'codex' });
 });
 
 test('the first answered question is found among all of them', () => {

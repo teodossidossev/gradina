@@ -11,6 +11,7 @@ test('without settings the site has its usual port and folder, and nobody else h
     copies: join(homedir(), '.local/share/gradina/copies'),
     hosts: [],
     owners: [],
+    assistant: 'codex',
     commit: null,
   };
   assert.deepEqual(readSettings({}), usual);
@@ -21,6 +22,7 @@ test('without settings the site has its usual port and folder, and nobody else h
       GRADINA_COPIES: '',
       GRADINA_HOSTS: '',
       GRADINA_OWNERS: '',
+      GRADINA_ASSISTANT: '',
       GRADINA_COMMIT: '',
     }),
     usual,
@@ -63,6 +65,19 @@ test('a port that cannot be used is refused by its name', () => {
   assert.equal(readSettings({ GRADINA_PORT: '65535' }).port, 65535);
   for (const port of ['0', '65536', '80.5', '-1', '1e3', 'http', ' ']) {
     assert.throws(() => readSettings({ GRADINA_PORT: port }), /^Error: GRADINA_PORT .+\.$/, port);
+  }
+});
+
+test('the assistant is one of the two, and any other word is refused by the name of the setting', () => {
+  for (const assistant of ['codex', 'claude']) {
+    assert.equal(readSettings({ GRADINA_ASSISTANT: assistant }).assistant, assistant);
+  }
+  for (const word of ['gemini', 'Claude', 'claude ', ' ', 'codex,claude', 'toString']) {
+    assert.throws(
+      () => readSettings({ GRADINA_ASSISTANT: word }),
+      /^Error: GRADINA_ASSISTANT .+\.$/,
+      word,
+    );
   }
 });
 

@@ -9,10 +9,11 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { request, type OutgoingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
@@ -22,6 +23,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import type { ChatQuestion, Conversation } from '../shared/chat.ts';
 import type { Garden } from '../shared/garden.ts';
 import type { ChatOptions } from './chat.ts';
+import type { ClaudeStart } from './fake-claude.ts';
 import type { Called, LeftBehind, Start } from './fake-codex.ts';
 import { siteServer } from './http.ts';
 import { openStore, type QuestionChange, type Store } from './store.ts';
@@ -30,6 +32,7 @@ const SAMPLE = JSON.parse(
   readFileSync(new URL('../samples/garden.json', import.meta.url), 'utf8'),
 ) as Garden;
 const FAKE = fileURLToPath(new URL('./fake-codex.ts', import.meta.url));
+const FAKE_CLAUDE = fileURLToPath(new URL('./fake-claude.ts', import.meta.url));
 
 const TAILNET = 'garden.example.ts.net';
 const JSON_BODY = { 'content-type': 'application/json' };
@@ -205,6 +208,7 @@ test('a question is answered at once as waiting, and later the conversation has 
     number: 1,
     at: new Date(waiting.at).toISOString(),
     question: 'Кога садя?',
+    assistant: 'codex',
     state: 'waiting',
     answer: null,
     newConversation: false,
@@ -889,4 +893,270 @@ test('another program that opens the file changes nothing of a question that wai
   await ask('[hang]');
   openStore(folder).close();
   assert.equal((await newest()).state, 'waiting');
+});
+
+// The site with Claude as its assistant. Its garden and its conversation stay.
+const reopenWithClaude = (options: Partial<ChatOptions> = {}): Promise<void> =>
+  reopenSite({
+    assistant: 'claude',
+    command: [process.execPath, FAKE_CLAUDE, journal],
+    ...options,
+  });
+const claudeStarts = (): ClaudeStart[] => starts() as ClaudeStart[];
+const sessionIn = ({ args }: Start): string | undefined =>
+  args.at(-3) === '--resume' ? args.at(-2) : undefined;
+const conversationsKept = (): unknown[] =>
+  inFile("SELECT json ->> '$.conversation' AS id FROM questions").map(({ id }) => id);
+
+// Sets variables of this process until the end of the test. The program inherits them.
+function setVariables(t: TestContext, variables: Record<string, string>): void {
+  for (const [name, value] of Object.entries(variables)) {
+    const before = process.env[name];
+    t.after(() => {
+      if (before === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = before;
+      }
+    });
+    process.env[name] = value;
+  }
+}
+
+test('Claude answers a question, and the next one goes on with its conversation, also after the site was opened anew', async () => {
+  await reopenWithClaude();
+  const waiting = (await ask('Кога садя?')).body as ChatQuestion;
+  assert.deepEqual([waiting.state, waiting.assistant], ['waiting', 'claude']);
+  const answered = await until(async () => {
+    const asked = await newest();
+    return asked.state === 'waiting' ? undefined : asked;
+  });
+  assert.deepEqual(answered, {
+    ...waiting,
+    state: 'answered',
+    answer: `Отговор на:${String.fromCodePoint(0x2028)}Кога садя?`,
+  });
+
+  const [id] = conversationsKept();
+  await askToTheEnd('А после?');
+  await reopenWithClaude();
+  const { newConversation } = await askToTheEnd('А накрая?');
+  assert.deepEqual(claudeStarts().map(sessionIn), [undefined, id, id]);
+  assert.equal(newConversation, false);
+});
+
+test('Claude is started with the settings of the site alone, and only its last words are of the question', async () => {
+  await reopenWithClaude();
+  await askToTheEnd('--help $(id) "Кога"\n\nсадя?');
+  await askToTheEnd('А после?');
+  const settingsOf = (number: number): string[] => [
+    '-p',
+    '--mcp-config',
+    `{"mcpServers":{"gradina":{"type":"http","url":"http://127.0.0.1:${port()}/mcp?chat=${number}"}}}`,
+    '--strict-mcp-config',
+    '--restricted',
+    '--setting-sources',
+    '',
+    '--disable-slash-commands',
+    '--tools',
+    'WebSearch',
+    '--allowedTools',
+    'mcp__gradina,WebSearch',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+  ];
+  const [first, second] = claudeStarts() as [ClaudeStart, ClaudeStart];
+  assert.deepEqual(first.args.slice(0, -1), settingsOf(1));
+  assert.deepEqual(second.args.slice(0, -1), [
+    ...settingsOf(2),
+    '--resume',
+    conversationsKept()[0],
+  ]);
+  assert.equal(askedIn(first), '--help $(id) "Кога"\n\nсадя?');
+  assert.equal(askedIn(second), 'А после?');
+
+  // The words before the question are those that Codex gets.
+  await reopenSite();
+  await askToTheEnd('А накрая?');
+  const guideOf = ({ args }: Start): string => (args.at(-1) ?? '').split('\n\n')[0] ?? '';
+  const guide = guideOf(lastStart());
+  assert.match(guide, /^You answer the owner/);
+  assert.deepEqual([first, second].map(guideOf), [guide, guide]);
+});
+
+test('Claude runs in the folder of the chat, beside Node, without input and keys, and with the folder of its login', async (t) => {
+  setVariables(t, {
+    ANTHROPIC_API_KEY: 'made-up',
+    ANTHROPIC_AUTH_TOKEN: 'made-up',
+    CLAUDE_CONFIG_DIR: join(parent, 'elsewhere'),
+  });
+  await reopenWithClaude();
+  await askToTheEnd('Кога садя?');
+  await askToTheEnd('А после?');
+  assert.equal(starts().length, 2);
+  for (const { input, folder: own, keys, path, configDir } of claudeStarts()) {
+    assert.equal(input, '');
+    assert.equal(own, join(folder, 'assistant'));
+    assert.deepEqual(keys, []);
+    assert.equal(path?.split(delimiter)[0], dirname(process.execPath));
+    assert.equal(configDir, join(homedir(), '.claude'));
+  }
+});
+
+for (const [assistant, name, fake] of [
+  [undefined, 'codex', FAKE],
+  ['codex', 'codex', FAKE],
+  ['claude', 'claude', FAKE_CLAUDE],
+] as const) {
+  test(`the site looks for the program ${name} when it is told ${assistant ?? 'no'} assistant`, async (t) => {
+    const node = process.execPath;
+    t.after(() => (process.execPath = node));
+    // The folder of Node comes first on the path of the program.
+    process.execPath = join(parent, 'node');
+    writeFileSync(join(parent, name), `#!/bin/sh\nexec '${node}' '${fake}' '${journal}' "$@"\n`, {
+      mode: 0o755,
+    });
+    await reopenSite({ assistant, command: undefined });
+    const { state, assistant: asked } = await askToTheEnd('Кога садя?');
+    assert.deepEqual([state, asked, starts().length], ['answered', name, 1]);
+  });
+}
+
+test('a result of Claude that does not say whether it is an error is an answer', async () => {
+  await reopenWithClaude();
+  const { state, answer } = await askToTheEnd('[no-flag]');
+  assert.deepEqual([state, answer], ['answered', 'Отговор.']);
+});
+
+test('a change that Claude makes stands under its question', async () => {
+  await reopenWithClaude();
+  const { state, changes } = await askToTheEnd('[change]');
+  assert.equal(state, 'answered');
+  assert.deepEqual(changes, [{ number: 2, summary: 'Ново име.', undone: false }]);
+  assert.equal(nameOfGarden(), 'Нова градина');
+});
+
+test('after a change of the assistant the first question begins a new conversation and says so', async () => {
+  await askToTheEnd('Кога садя?');
+  await reopenWithClaude();
+  assert.equal((await askToTheEnd('А после?')).newConversation, true);
+  assert.equal((await askToTheEnd('А накрая?')).newConversation, false);
+  const [, first, second] = claudeStarts() as [Start, ClaudeStart, ClaudeStart];
+  assert.equal(sessionIn(first), undefined);
+  assert.equal(sessionIn(second), conversationsKept()[1]);
+
+  // The same on the way back: the newest conversation is of Claude.
+  await reopenSite();
+  assert.equal((await askToTheEnd('И пак?')).newConversation, true);
+  assert.equal(resumedIn(lastStart()), undefined);
+  assert.deepEqual(
+    (await read()).questions.map(({ assistant }) => assistant),
+    ['codex', 'claude', 'claude', 'codex'],
+  );
+});
+
+test('a conversation goes on when the other assistant has begun none meanwhile', async () => {
+  await askToTheEnd('Кога садя?');
+  await reopenWithClaude({ command: [join(parent, 'no-such-program')] });
+  const { state, reason, assistant, newConversation } = await askToTheEnd('А после?');
+  assert.deepEqual(
+    [state, reason, assistant, newConversation],
+    ['failed', 'missing', 'claude', false],
+  );
+  await reopenSite();
+  assert.equal((await askToTheEnd('А накрая?')).newConversation, false);
+  assert.equal(resumedIn(lastStart()), conversationsKept()[0]);
+});
+
+for (const [words, question, details] of [
+  ['a result that is an error', '[error]', /API Error: Overloaded/],
+  ['a result that is an error without words', '[error-silent]', /has no answer/],
+  ['an end without a result', '[no-result]', /it ended with 0/],
+  ['a result with nothing but spaces', '[empty]', /completed without a message/],
+  ['a result without a text', '[no-text]', /completed without a message/],
+] as const) {
+  test(`${words} of Claude is a failed question with its reason in the log, and the next one goes on`, async (t) => {
+    const log = t.mock.method(console, 'error', () => undefined);
+    await reopenWithClaude();
+    const { state, answer, reason } = await askToTheEnd(question);
+    assert.deepEqual([state, answer, reason], ['failed', null, 'other']);
+    assert.match(String(log.mock.calls[0]?.arguments[0]), details);
+    assert.equal((await askToTheEnd('А после?')).state, 'answered');
+    assert.equal(sessionIn(lastStart()), conversationsKept()[0]);
+  });
+}
+
+for (const [reason, question] of [
+  ['login', '[login]'],
+  ['login', '[error] NOT LOGGED IN'],
+  ['login', '[error] Invalid key. Please run /LOGIN'],
+  ['login', '[error] API Error: 401 Invalid authentication credentials'],
+  ['login', '[complain] Please run /login'],
+  // The first that fits.
+  ['login', '[error] Usage limit unknown: 401'],
+  ['limit', '[limit]'],
+  ['limit', '[error] You have HIT YOUR LIMIT'],
+  ['limit', '[error] Your USAGE LIMIT is used up'],
+  ['limit', '[error] 5-hour LIMIT REACHED ∙ resets 3pm'],
+  ['limit', '[complain] Usage limit'],
+  ['other', '[complain] Segmentation fault'],
+  // Only a result that is an error is what the program says of itself.
+  ['other', '[no-result] Not logged in, usage limit'],
+] as const) {
+  test(`a failed question of Claude tells the reason ${reason}: ${question}`, async () => {
+    await reopenWithClaude();
+    const { state, reason: told, assistant } = await askToTheEnd(question);
+    assert.deepEqual([state, told, assistant], ['failed', reason, 'claude']);
+  });
+}
+
+for (const [reason, question] of [
+  ['login', '[error-long] Not logged in'],
+  ['login', '[complain-long] Not logged in'],
+  ['limit', '[error-long] Usage limit'],
+  ['limit', '[complain-long] Usage limit'],
+] as const) {
+  test(`the reason ${reason} is told also when more follows it than the log keeps: ${question}`, async (t) => {
+    const log = t.mock.method(console, 'error', () => undefined);
+    await reopenWithClaude();
+    const { state, reason: told } = await askToTheEnd(question);
+    assert.deepEqual([state, told], ['failed', reason]);
+    const [, kept = ''] = String(log.mock.calls[0]?.arguments[0]).split('it ended with 1: ');
+    assert.equal(kept.length, 2000);
+    assert.ok(kept.endsWith('at made-up (made-up.js)'));
+  });
+}
+
+for (const question of ['[lost]', '[lost-result]']) {
+  test(`a conversation that Claude has lost begins anew with the same question: ${question}`, async () => {
+    await reopenWithClaude();
+    await askToTheEnd('Кога садя?');
+    const { state, answer, newConversation } = await askToTheEnd(question);
+    assert.deepEqual([state, answer, newConversation], ['answered', 'Отговор.', true]);
+    assert.deepEqual(starts().map(askedIn), ['Кога садя?', question, question]);
+    const [before, after] = conversationsKept();
+    assert.notEqual(after, before);
+    assert.deepEqual(claudeStarts().map(sessionIn), [undefined, before, undefined]);
+
+    assert.equal((await askToTheEnd('А после?')).newConversation, false);
+    assert.equal(sessionIn(lastStart()), after);
+  });
+}
+
+test('a lost conversation of Claude is asked anew only once, and a new one is never taken for lost', async () => {
+  await reopenWithClaude();
+  assert.equal((await askToTheEnd('[lost-always]')).state, 'failed');
+  assert.equal(starts().length, 1);
+  await askToTheEnd('Кога садя?');
+  assert.equal((await askToTheEnd('[lost-always]')).state, 'failed');
+  assert.equal(starts().length, 4);
+});
+
+test('a conversation of Claude that fails after it has begun is not asked twice', async () => {
+  await reopenWithClaude();
+  await askToTheEnd('Кога садя?');
+  const { state, newConversation } = await askToTheEnd('[lost-late]');
+  assert.deepEqual([state, newConversation], ['failed', false]);
+  assert.equal(starts().length, 2);
 });

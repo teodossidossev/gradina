@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import type { Assistant } from '../shared/chat.ts';
 
 export interface Settings {
   // The port on 127.0.0.1.
@@ -12,6 +13,8 @@ export interface Settings {
   hosts: string[];
   // The Tailscale logins that may change the garden.
   owners: string[];
+  // The program that answers in the chat.
+  assistant: Assistant;
   // The commit of the installed release, or null when the site runs from a checkout.
   commit: string | null;
 }
@@ -26,6 +29,7 @@ export function readSettings(env: Environment): Settings {
     copies: readFolder(env, 'GRADINA_COPIES', join(data, 'copies')),
     hosts: listOf(env['GRADINA_HOSTS']),
     owners: listOf(env['GRADINA_OWNERS']),
+    assistant: readAssistant(env),
     commit: env['GRADINA_COMMIT'] || null,
   };
 }
@@ -52,6 +56,14 @@ function readPort(env: Environment): number {
     throw new Error(`GRADINA_PORT has to be a whole number from 1 to 65535, but it is "${text}".`);
   }
   return port;
+}
+
+function readAssistant(env: Environment): Assistant {
+  const text = env['GRADINA_ASSISTANT'] || 'codex';
+  if (text !== 'codex' && text !== 'claude') {
+    throw new Error(`GRADINA_ASSISTANT has to be codex or claude, but it is "${text}".`);
+  }
+  return text;
 }
 
 function listOf(text = ''): string[] {

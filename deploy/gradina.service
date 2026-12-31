@@ -12,21 +12,22 @@ Environment=GRADINA_COMMIT=@COMMIT@
 Environment=GRADINA_PORT=@PORT@
 Environment="GRADINA_DATA=@DATA@"
 Environment="GRADINA_COPIES=@COPIES@"
-Environment=GRADINA_HOSTS= GRADINA_OWNERS=
+Environment=GRADINA_HOSTS= GRADINA_OWNERS= GRADINA_ASSISTANT=
 EnvironmentFile=-@ENV_FILE@
 Restart=on-failure
 RestartSec=5
 
-# The site writes only its data and the copies, and Codex its own folder. A user unit gets these limits
-# through a user namespace, which older versions of systemd make only when asked.
+# The site writes only its data and the copies, and the assistant its own folder. A user unit gets these
+# limits through a user namespace, which older versions of systemd make only when asked.
 PrivateUsers=true
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths="@DATA@"
 # May be missing: when the disk of the copies is not there, the site still starts.
 ReadWritePaths="-@COPIES@"
-# The login and the conversations of Codex. Missing until the first `codex login`.
+# The login and the conversations of each assistant. Missing until its first login.
 ReadWritePaths="-%h/.codex"
+ReadWritePaths="-%h/.claude"
 PrivateTmp=true
 NoNewPrivileges=true
 

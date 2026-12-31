@@ -1,13 +1,17 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { QUESTIONS_TOLD, type ChatQuestion } from '../shared/chat.ts';
-import { askCodex, type CodexCall, type CodexFailure } from './codex.ts';
+import { QUESTIONS_TOLD, type Assistant, type ChatQuestion } from '../shared/chat.ts';
+import { CLAUDE } from './claude.ts';
+import { CODEX } from './codex.ts';
+import { askProgram, type Program, type ProgramCall, type ProgramFailure } from './program.ts';
 import type { KeptQuestion, QuestionChange, Store } from './store.ts';
 
 export interface ChatOptions {
   // The folder of the data.
   folder: string;
-  // What is started in the place of `codex`. Only the tests set this and the next one.
+  // The program that is asked, or Codex when it is left out.
+  assistant?: Assistant;
+  // What is started in the place of that program. Only the tests set this and the next one.
   command?: readonly string[];
   // How long an answer may take.
   withinMs?: number;
@@ -29,11 +33,13 @@ export interface GardenChat {
 }
 
 const ANSWER_WITHIN_MS = 3 * 60 * 1000;
+const PROGRAMS: Readonly<Record<Assistant, Program>> = { codex: CODEX, claude: CLAUDE };
 
-export function gardenChat(
-  store: Store,
-  { folder, command = ['codex'], withinMs = ANSWER_WITHIN_MS }: ChatOptions,
-): GardenChat {
+export function gardenChat(store: Store, options: ChatOptions): GardenChat {
+  const { folder, assistant = 'codex', withinMs = ANSWER_WITHIN_MS } = options;
+  // Each program is called as its assistant.
+  const { command = [assistant] } = options;
+  const program = PROGRAMS[assistant];
   const place = join(folder, 'assistant');
   // The number of the question that this server is asking now. The file does not have it, so whatever
   // ends the server, no question seems to wait after that.
@@ -49,6 +55,7 @@ export function gardenChat(
       number,
       at,
       question,
+      assistant: kept.assistant,
       state,
       answer,
       newConversation: isNew && firstAnswered !== null && firstAnswered < number,
@@ -72,10 +79,10 @@ export function gardenChat(
   };
 
   // Settled once every program of the question has ended: with null when one has told an answer.
-  async function run(call: CodexCall): Promise<CodexFailure | null> {
+  async function run(call: ProgramCall): Promise<ProgramFailure | null> {
     try {
       mkdirSync(place, { recursive: true, mode: 0o700 });
-      const failure = await askCodex(call);
+      const failure = await askProgram(program, call);
       if (failure === null || !failure.isLost) {
         return failure;
       }
@@ -85,7 +92,7 @@ export function gardenChat(
       if (performance.now() >= call.deadline) {
         return failure;
       }
-      return await askCodex({ ...call, conversation: null });
+      return await askProgram(program, { ...call, conversation: null });
     } catch (error) {
       return { reason: 'other', details: String(error), isLost: false };
     }
@@ -104,7 +111,7 @@ export function gardenChat(
       known = { ...known, ...fields };
       write(number, known);
     };
-    const call: CodexCall = {
+    const call: ProgramCall = {
       number,
       question,
       conversation,
@@ -148,9 +155,11 @@ export function gardenChat(
         return 'busy';
       }
       // Read before the question is kept, because nothing may fail between that and the start.
-      const conversation = store.lastConversation();
+      const last = store.lastConversation();
+      // Neither program knows the conversations of the other one.
+      const conversation = last?.assistant === assistant ? last.id : null;
       const firstAnswered = store.firstAnswered();
-      const kept = store.addQuestion({ question, assistant: 'codex' });
+      const kept = store.addQuestion({ question, assistant });
       waiting = kept.number;
       const deadline = performance.now() + withinMs;
       // Two programs at once could write into the same conversation.
