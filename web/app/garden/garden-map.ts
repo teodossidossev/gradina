@@ -15,12 +15,17 @@ import {
 } from '@angular/core';
 import type { Day } from '../../../shared/day.ts';
 import type { Bed, Crop, Garden, Planting, Structure } from '../../../shared/garden.ts';
-import { placesOf, stageOn, standingOn, type Place } from '../../../shared/season.ts';
+import {
+  nextPlantingDay,
+  placesOf,
+  stageOn,
+  standingOn,
+  type Place,
+} from '../../../shared/season.ts';
 import { dottedLines, lineColourOf, Plant, widthOn, type DottedLine } from './plants';
-import { NBSP, sortsOf, sortWords, type Sort } from './words';
+import { FREE, NBSP, sortsOf, sortWords, untilWords, type Sort } from './words';
 
 const METRE = 100;
-const FREE = 'свободно';
 
 // The strip below the ground with the bar of a metre, as a share of the longer side of the drawing.
 const FOOT = 0.05;
@@ -50,6 +55,10 @@ const FINGER = 24;
 
 // From the middle of a name to the edge above or below which it stands, as a share of its size.
 const BESIDE = 0.9;
+
+// From the middle of a line in an empty bed to the middle of the next one, as a share of its size.
+// The letters of the typeface need 1.2 from top to bottom.
+const LINE = 1.25;
 
 // How much further each plant is turned than the one before it, in degrees.
 const TURN = 47;
@@ -300,13 +309,29 @@ export class GardenMap {
     );
   });
 
+  // What every empty bed says, by its id: that it is free, and until when if something comes later.
+  private readonly freeWords = computed(() => {
+    const [garden, day] = [this.garden(), this.day()];
+    return new Map(
+      garden.beds
+        .filter(({ id }) => this.growing().get(id)?.length === 0)
+        .map(({ id }) => {
+          const next = nextPlantingDay(garden, id, day);
+          return [id, next === null ? [FREE] : [FREE, untilWords(next, day.slice(0, 4))]];
+        }),
+    );
+  });
+
   protected readonly beds = computed<BedView[]>(() =>
     this.garden().beds.map((bed, _, beds) => {
       const growing = this.growing().get(bed.id) ?? [];
       return {
         ...bed,
         ...shapeOf(bed),
-        label: `${bed.name}: ${growing.map((one) => labelOf(bed, one)).join('; ') || FREE}`,
+        label: `${bed.name}: ${
+          this.freeWords().get(bed.id)?.join(' ') ??
+          growing.map((one) => labelOf(bed, one)).join('; ')
+        }`,
         plantings: growing.map((one) => plantingView(bed, one, this.day())),
         reach: reachOf(bed, beds, FINGER / this.scale()),
       };
@@ -328,8 +353,14 @@ export class GardenMap {
       .flatMap((bed) => namesIn(bed, this.growing().get(bed.id) ?? [], this.naming())),
   );
 
+  protected readonly linesInEmpty = computed(() =>
+    this.garden()
+      .beds.filter(({ kind }) => kind === 'raised')
+      .flatMap((bed) => linesInMiddle(bed, this.freeWords().get(bed.id) ?? [], this.naming())),
+  );
+
   protected readonly namesUnder = computed(() =>
-    namesUnder(this.growing(), this.structureNames(), this.naming()),
+    namesUnder(this.growing(), [...this.structureNames(), ...this.linesInEmpty()], this.naming()),
   );
 
   constructor() {
@@ -585,6 +616,26 @@ function namesIn(bed: Bed, growing: Growing[], naming: Naming): (Name & { id: st
     });
 }
 
+// The lines one below the other in the middle of the bed. When they are wider than a bed that is
+// longer than wide, they run along it from below, so that neighbours do not write across one another.
+function linesInMiddle(bed: Bed, texts: string[], naming: Naming): Name[] {
+  const { garden, size, widthOf } = naming;
+  const longest = Math.max(...texts.map((text) => size * widthOf(text)));
+  const turned = longest > bed.width && bed.length > bed.width;
+  const [x, y] = [middleOfBed(bed), bed.y + bed.length / 2];
+  // At the edge of the area the lines move together, else they would stand on one another.
+  const step = size * LINE;
+  const half = ((texts.length - 1) * step + size * (1 + NAME_EDGE)) / 2;
+  const across = turned
+    ? between(x, half, garden.area.width - half)
+    : between(y, half, garden.area.length - half);
+  return texts.map((text, index) => {
+    const at = across + (index - (texts.length - 1) / 2) * step;
+    const place = turned ? { x: at, y } : { x, y: at };
+    return insideArea({ text, ...place, size, turned }, naming);
+  });
+}
+
 function middleOf(places: Place[]): Place {
   const mean = (values: number[]): number =>
     values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -608,15 +659,12 @@ const isNamedBelow = ({ kind }: Bed): boolean => kind !== 'raised';
 const middleOfBed = ({ x, width }: Bed): number => x + width / 2;
 
 // What stands in the crates and the round beds, below each of them. All the crops when they fit
-// between the beds and the names beside it, else the first one and the number of the others.
-function namesUnder(
-  growing: Map<string, Growing[]>,
-  structureNames: Name[],
-  naming: Naming,
-): NameUnder[] {
+// between the beds and the `others`, the names that stand already, else the first one and the number
+// of the rest.
+function namesUnder(growing: Map<string, Growing[]>, others: Name[], naming: Naming): NameUnder[] {
   const { garden, size } = naming;
   const beds = garden.beds.filter(isNamedBelow);
-  const standing = structureNames.map(boxOf);
+  const standing = others.map(boxOf);
   const around = (bed: Bed): Box[] => [
     ...garden.beds.filter(({ id }) => id !== bed.id),
     ...standing,

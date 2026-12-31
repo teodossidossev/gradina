@@ -103,14 +103,40 @@ select {
   gap: var(--space-4);
 }
 
-/* As much as the window leaves under the links and the top, with the beginning of the legend still in
-   view. */
+/* As much as the window leaves under the links, the top and the line above the map, with the beginning
+   of the legend still in view. In a window as low as a phone held sideways that would be nothing. */
 .map {
-  --map-height: calc(
-    100dvh - var(--nav-height) - var(--top-height) - var(--page-side) - var(--legend-in-view)
+  --map-height: max(
+    var(--map-least),
+    100dvh - var(--nav-height) - var(--top-height) - var(--page-side) - var(--summary-reserve) -
+      var(--legend-in-view)
   );
 
   padding: var(--map-padding);
+}
+
+/* Always as high as a button, so that the map stays where it is when the button comes and goes. */
+.summary {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  height: var(--control-height);
+  margin-bottom: var(--space-2);
+  padding-inline: var(--space-2);
+  font-family: var(--font-condensed);
+  font-size: var(--small-size);
+}
+
+/* Two lines of it are as high as a button. */
+.summary p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  line-height: calc(var(--control-height) / 2);
+}
+
+.summary button {
+  flex: none;
 }
 
 .legend {
@@ -218,6 +244,19 @@ select {
 
   .buttons button {
     min-width: var(--control-width);
+  }
+
+  /* Nothing is reserved here: the button has a row of its own while it is there. */
+  .summary {
+    display: grid;
+    gap: var(--space-2);
+    justify-items: start;
+    height: auto;
+  }
+
+  .summary button {
+    text-align: start;
+    white-space: normal;
   }
 }
 

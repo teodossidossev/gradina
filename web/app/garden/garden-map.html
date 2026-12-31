@@ -192,11 +192,22 @@
         {{ name.text }}
       </text>
     }
-    <!-- Every bed says the same as the name of its button. -->
+    <!-- The name of its button says all of this and more. -->
     <g aria-hidden="true">
       @for (name of namesInside(); track name.id) {
         <text class="inside light" [attr.x]="name.x" [attr.y]="name.y" [attr.font-size]="name.size">
           {{ name.text }}
+        </text>
+      }
+      @for (line of linesInEmpty(); track $index) {
+        <text
+          class="empty-bed light"
+          [attr.x]="line.x"
+          [attr.y]="line.y"
+          [attr.font-size]="line.size"
+          [attr.transform]="turn(line)"
+        >
+          {{ line.text }}
         </text>
       }
       @for (name of namesUnder(); track name.id) {

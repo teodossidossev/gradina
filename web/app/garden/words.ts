@@ -81,6 +81,23 @@ export function daysFromTo(from: Day, to: Day, year: string, months = SHORT_MONT
   return from === to ? first : `${first}${NBSP}– ${last}`;
 }
 
+// How many beds of all have plants, and in how many of them something is picked.
+export function bedsWords(standing: number, picked: number, total: number): string {
+  if (standing === 0) {
+    return 'В лехите няма растения.';
+  }
+  const beds = `${total}${NBSP}${total === 1 ? 'леха' : 'лехи'}`;
+  const picking = picked === 0 ? '' : `, бере се от${NBSP}${picked}`;
+  return `Растения има в ${standing} от${NBSP}${beds}${picking}.`;
+}
+
+export const fullestDayWords = (day: Day, year: string): string =>
+  `Покажи най-пълния ден, ${dayInYear(day, year, MONTHS)}`;
+
+// What an empty bed says, and until when it is so.
+export const FREE = 'свободно';
+export const untilWords = (day: Day, year: string): string => `до${NBSP}${dayInYear(day, year)}`;
+
 const DECIMALS = 2;
 
 // With a decimal comma and without zeros at the end.

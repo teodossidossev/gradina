@@ -79,6 +79,15 @@
     <div class="columns">
       <div>
         <div class="card map">
+          <!-- No live region, since it changes with every day that is played. -->
+          <div class="summary">
+            <p>{{ bedsWords() }}</p>
+            @if (fullestDay(); as fullest) {
+              <button type="button" (click)="chooseFullestDay(fullest.day)">
+                {{ fullest.words }}
+              </button>
+            }
+          </div>
           <app-garden-map
             [garden]="garden"
             [day]="day()"

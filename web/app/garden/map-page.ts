@@ -18,13 +18,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { addDays, daysBetween, isDay, type Day } from '../../../shared/day.ts';
 import type { Garden } from '../../../shared/garden.ts';
-import { eventsBetween } from '../../../shared/season.ts';
+import { bedsOn, eventsBetween, fullestDay } from '../../../shared/season.ts';
 import { SiteNav } from '../site-nav';
 import { BedCard } from './bed-card';
 import { GardenData } from './garden-data';
 import { GardenMap, watchSize } from './garden-map';
 import { WeekCards } from './week-cards';
-import { dayWords, TODAY, weekdayOf } from './words';
+import { bedsWords, dayWords, fullestDayWords, TODAY, weekdayOf } from './words';
 import { YearStrip } from './year-strip';
 
 // Whether the reader prefers less motion.
@@ -95,6 +95,7 @@ export class MapPage {
     this.garden()?.beds.find(({ id }) => id === this.bed()),
   );
   private readonly bedCard = viewChild(BedCard);
+  private readonly strip = viewChild(YearStrip);
 
   protected readonly year = computed(() => this.day().slice(0, 4));
   protected readonly years = computed(() => {
@@ -113,6 +114,27 @@ export class MapPage {
   private writeTimer?: ReturnType<typeof setTimeout>;
   private playTimer?: ReturnType<typeof setInterval>;
   protected readonly playing = signal(false);
+
+  private readonly bedCounts = computed(() => {
+    const garden = this.garden();
+    const { standing, picked } =
+      garden === null ? { standing: [], picked: [] } : bedsOn(garden, this.day());
+    return { standing: standing.length, picked: picked.length, total: garden?.beds.length ?? 0 };
+  });
+  protected readonly bedsWords = computed(() => {
+    const { standing, picked, total } = this.bedCounts();
+    return bedsWords(standing, picked, total);
+  });
+  // Offered while fewer than half of the beds have a plant, but never while the year plays.
+  protected readonly fullestDay = computed(() => {
+    const garden = this.garden();
+    const { standing, total } = this.bedCounts();
+    if (garden === null || this.playing() || 2 * standing >= total) {
+      return null;
+    }
+    const day = fullestDay(garden, this.day());
+    return day === null ? null : { day, words: fullestDayWords(day, this.year()) };
+  });
 
   constructor() {
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe((params) => {
@@ -153,6 +175,13 @@ export class MapPage {
   protected chooseToday(): void {
     this.today.set(this.askToday());
     this.chooseDay(this.today());
+  }
+
+  // The button is gone on most of the days to which it leads, so the strip gets its focus and says the
+  // new day.
+  protected chooseFullestDay(day: Day): void {
+    this.chooseDay(day);
+    afterNextRender(() => this.strip()?.focus(), { injector: this.injector });
   }
 
   protected chooseYear(event: Event): void {

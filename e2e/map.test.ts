@@ -14,10 +14,14 @@ const strip = (page: Page): Locator => page.getByRole('slider', { name: 'Ден 
 const bed = (page: Page, name: string): Locator =>
   page.getByRole('button', { name: new RegExp(`^${name}:`) });
 
-const serve = async (page: Page, body: Garden): Promise<void> => {
-  await page.clock.setFixedTime(new Date('2027-06-28T12:00:00'));
+const answer = async (page: Page, body: Garden): Promise<void> => {
   await page.route('**/api/garden', (route) => route.fulfill(answerOf(body)));
   await page.route('**/api/events', (route) => route.fulfill({ status: 204 }));
+};
+
+const serve = async (page: Page, body: Garden): Promise<void> => {
+  await page.clock.setFixedTime(new Date('2027-06-28T12:00:00'));
+  await answer(page, body);
 };
 
 test.beforeEach(({ page }) => serve(page, garden));
@@ -61,7 +65,9 @@ test('a click on the strip chooses the day under the pointer', async ({ page }) 
 test('a bed fills over the year and its plants grow', async ({ page }) => {
   const plants = bed(page, 'Оранжерия запад').locator('.plant');
   await page.goto('/?day=2027-01-05');
-  await expect(bed(page, 'Оранжерия запад')).toHaveAccessibleName('Оранжерия запад: свободно');
+  await expect(bed(page, 'Оранжерия запад')).toHaveAccessibleName(
+    /^Оранжерия запад: свободно до\s20\sфев$/,
+  );
   await expect(plants).toHaveCount(0);
 
   const widthOn = async (day: string): Promise<number> => {
@@ -410,6 +416,35 @@ const measure = async (page: Page) => {
   });
 };
 
+const sidewaysOf = (page: Page): Promise<number> =>
+  page.evaluate(() => {
+    const root = document.documentElement;
+    return root.scrollWidth - root.clientWidth;
+  });
+
+// How many names are seen on the map, and which of them stand on one another.
+const namesOnMap = (page: Page): Promise<{ names: number; covered: string[] }> =>
+  page.evaluate(() => {
+    const texts = [...document.querySelectorAll('app-garden-map text')]
+      .map((text) => ({ text: text.textContent?.trim(), box: text.getBoundingClientRect() }))
+      .filter(({ box }) => box.width > 0);
+    return {
+      names: texts.length,
+      covered: texts.flatMap(({ text, box }, index) =>
+        texts
+          .slice(index + 1)
+          .filter(
+            (other) =>
+              box.left < other.box.right &&
+              other.box.left < box.right &&
+              box.top < other.box.bottom &&
+              other.box.top < box.bottom,
+          )
+          .map((other) => `${text} / ${other.text}`),
+      ),
+    };
+  });
+
 test('a garden narrower than a metre shows its foot whole and no plant beyond its edge', async ({
   page,
 }) => {
@@ -534,6 +569,10 @@ for (const [width, height] of [
   test(`at ${width} px nothing scrolls sideways and no name covers another`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     for (const address of [
+      // The words in the empty beds are the longest when they name the next year.
+      '/?day=2026-12-31',
+      '/?day=2027-01-05',
+      '/?day=2027-03-20',
       '/?day=2027-04-02',
       '/?day=2027-06-28',
       '/?day=2027-10-20',
@@ -545,31 +584,290 @@ for (const [width, height] of [
       await expect(page.getByRole('group', { name: 'Карта на градината' })).toBeVisible();
       await expect(page.locator('app-bed-card')).toHaveCount(address.includes('bed') ? 1 : 0);
       await lettersAreThere(page);
-      const { sideways, covered, names } = await page.evaluate(() => {
-        const root = document.documentElement;
-        const texts = [...document.querySelectorAll('app-garden-map text')]
-          .map((text) => ({ text: text.textContent?.trim(), box: text.getBoundingClientRect() }))
-          .filter(({ box }) => box.width > 0);
-        return {
-          sideways: root.scrollWidth - root.clientWidth,
-          names: texts.length,
-          covered: texts.flatMap(({ text, box }, index) =>
-            texts
-              .slice(index + 1)
-              .filter(
-                (other) =>
-                  box.left < other.box.right &&
-                  other.box.left < box.right &&
-                  box.top < other.box.bottom &&
-                  other.box.top < box.bottom,
-              )
-              .map((other) => `${text} / ${other.text}`),
-          ),
-        };
-      });
-      expect(sideways).toBe(0);
+      const { covered, names } = await namesOnMap(page);
+      expect(await sidewaysOf(page)).toBe(0);
       expect(covered).toEqual([]);
       expect(names).toBeGreaterThan(8);
     }
+  });
+}
+
+const fullestDay = (page: Page): Locator =>
+  page.getByRole('button', { name: /^Покажи най-пълния ден/ });
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  test(`at ${width} px an empty garden says until when it is so and leads to its fullest day`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto('/?day=2027-01-05');
+    const summary = page.locator('.summary');
+    await expect(summary.locator('p')).toHaveText('В лехите няма растения.');
+    await expect(fullestDay(page)).toHaveText(/^\s*Покажи най-пълния ден, 5\sюли\s*$/);
+
+    // The two lines of the first bed, „Оранжерия запад“.
+    await lettersAreThere(page);
+    const [free, until] = [0, 1].map((index) => page.locator('.empty-bed').nth(index)) as [
+      Locator,
+      Locator,
+    ];
+    await expect(free).toHaveText('свободно');
+    await expect(until).toHaveText(/^\s*до\s20\sфев\s*$/);
+    const wall = (await bed(page, 'Оранжерия запад').locator('.wall').boundingBox())!;
+    for (const line of [free, until]) {
+      await expect(line).toBeVisible();
+      await expect(line).toBeInViewport({ ratio: 1 });
+      const { x, y, width: wide, height: high } = (await line.boundingBox())!;
+      expect(x).toBeGreaterThanOrEqual(wall.x);
+      expect(x + wide).toBeLessThanOrEqual(wall.x + wall.width);
+      expect(y).toBeGreaterThanOrEqual(wall.y);
+      expect(y + high).toBeLessThanOrEqual(wall.y + wall.height);
+    }
+    expect((await namesOnMap(page)).covered).toEqual([]);
+
+    await fullestDay(page).click();
+    await expect(page).toHaveURL('/?day=2027-07-05');
+    await expect(strip(page)).toBeFocused();
+    await expect(strip(page)).toHaveAttribute('aria-valuetext', /^5\sюли$/);
+    await expect(summary.locator('p')).toHaveText(
+      /^Растения има в 5 от\s7\sлехи, бере се от\s5\.$/,
+    );
+    await expect(fullestDay(page)).toHaveCount(0);
+  });
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [1024, 768],
+] as const) {
+  test(`at ${width} px the map does not move by a pixel while the year plays`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width, height },
+      reducedMotion: 'no-preference',
+    });
+    const page = await context.newPage();
+    await answer(page, garden);
+    await page.clock.install({ time: new Date('2027-06-28T12:00:00') });
+    await page.goto('/?day=2027-01-01');
+    await expect(page.locator('app-garden-map')).toBeVisible();
+    await lettersAreThere(page);
+    await page.clock.pauseAt(new Date('2027-06-28T12:01:00'));
+
+    const boxes = () =>
+      page.evaluate(() =>
+        ['.card.map', 'app-garden-map'].map((selector) => {
+          const { y, height } = document.querySelector(selector)!.getBoundingClientRect();
+          return { selector, y, height };
+        }),
+      );
+    const before = await boxes();
+    await expect(fullestDay(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Пусни годината' }).click();
+    // Time for the page to be drawn, but not for the first day.
+    await page.clock.runFor(20);
+    await expect(fullestDay(page)).toHaveCount(0);
+    expect(await boxes()).toEqual(before);
+
+    const tenDays = 10 * 45;
+    for (let index = 10; index < 364 + 10; index += 10) {
+      await page.clock.runFor(tenDays);
+      await expect(strip(page)).toHaveValue(String(Math.min(index, 364)));
+      expect(await boxes(), `${index} days after 1 January`).toEqual(before);
+    }
+    await expect(strip(page)).toHaveAttribute('aria-valuetext', /^31\sдекември$/);
+    await expect(page.getByRole('button', { name: 'Пусни годината' })).toBeVisible();
+    await page.clock.runFor(1000);
+    expect(await boxes()).toEqual(before);
+    await context.close();
+  });
+}
+
+// 16 beds: 7 of them have a plant from the end of 2026 to the end of 2027. In 6 it is picked all the
+// time, and in the last one from 28 September 2027 on, a day with the longest name.
+const large: Garden = {
+  ...garden,
+  beds: Array.from({ length: 16 }, (_, index) => ({
+    ...garden.beds.find(({ kind }) => kind === 'crate')!,
+    id: `crate-${index}`,
+    name: `Каса ${index + 1}`,
+    x: 500 + 100 * (index % 4),
+    y: 60 + 100 * Math.floor(index / 4),
+  })),
+  plantings: Array.from({ length: 7 }, (_, index) => ({
+    ...garden.plantings.find(({ id }) => id === 'green-onions')!,
+    id: `onions-${index}`,
+    bed: `crate-${index}`,
+    from: '2026-11-01',
+    to: '2027-12-01',
+    harvest: { from: index < 6 ? '2026-12-01' : '2027-09-28', to: '2027-12-01' },
+  })),
+};
+
+// The line above the map with the letters in it, on how many rows they stand, and on how many of them
+// the date of the button does.
+const measureSummary = async (page: Page) => {
+  await lettersAreThere(page);
+  return page.evaluate(() => {
+    const boxOf = (one: Element | Range) => {
+      const { left, right, top, bottom, height } = one.getBoundingClientRect();
+      return { left, right, top, bottom, height };
+    };
+    const partOf = (element: Element) => {
+      const node = [...element.childNodes].find(({ nodeType }) => nodeType === Node.TEXT_NODE)!;
+      const text = node.nodeValue!;
+      const rowsOf = (from: number, to: number) => {
+        const range = document.createRange();
+        range.setStart(node, from);
+        range.setEnd(node, to);
+        const tops = [...range.getClientRects()].map(({ top }) => top);
+        return { letters: boxOf(range), rows: new Set(tops).size };
+      };
+      const date = text.search(/\d+\sсептември/);
+      const all = rowsOf(0, text.length);
+      return {
+        box: boxOf(element),
+        letters: all.letters,
+        rows: all.rows,
+        dateRows: date < 0 ? 0 : rowsOf(date, text.trimEnd().length).rows,
+        overflow: element.scrollWidth - element.clientWidth,
+      };
+    };
+    const summary = document.querySelector('.summary')!;
+    const button = summary.querySelector('button');
+    return {
+      card: boxOf(summary.closest('.card')!),
+      summary: boxOf(summary),
+      sentence: partOf(summary.querySelector('p')!),
+      button: button === null ? null : partOf(button),
+    };
+  });
+};
+
+interface Edges {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+const expectInside = (inner: Edges, outer: Edges): void => {
+  expect(inner.left).toBeGreaterThanOrEqual(outer.left);
+  expect(inner.right).toBeLessThanOrEqual(outer.right);
+  expect(inner.top).toBeGreaterThanOrEqual(outer.top);
+  expect(inner.bottom).toBeLessThanOrEqual(outer.bottom);
+};
+
+const longButton = /^\s*Покажи най-пълния ден, 28\sсептември\s2027\s*$/;
+
+for (const [width, height] of [
+  [700, 844],
+  [960, 768],
+  [1024, 768],
+] as const) {
+  test(`at ${width} px the longest line above the map stands whole beside its button`, async ({
+    page,
+  }) => {
+    await page.route('**/api/garden', (route) => route.fulfill(answerOf(large)));
+    await page.setViewportSize({ width, height });
+    await page.goto('/?day=2026-12-31');
+    await expect(page.locator('.summary p')).toHaveText(
+      /^Растения има в 7 от\s16\sлехи, бере се от\s6\.$/,
+    );
+    await expect(fullestDay(page)).toHaveText(longButton);
+    const { card, summary, sentence, button } = await measureSummary(page);
+    // As high as `--control-height` for a mouse.
+    expect(summary.height).toBe(36);
+    for (const part of [sentence, button!]) {
+      expect(part.overflow).toBe(0);
+      expectInside(part.box, summary);
+    }
+    expectInside(button!.letters, button!.box);
+    // The box of the letters is a little higher than their line, so they are held against the card.
+    const map = (await page.locator('app-garden-map').boundingBox())!;
+    const { left, right } = sentence.box;
+    expectInside(sentence.letters, { left, right, top: card.top, bottom: map.y });
+    expect(button!.rows).toBe(1);
+    expect(sentence.box.right).toBeLessThanOrEqual(button!.box.left);
+
+    await fullestDay(page).click();
+    await expect(page).toHaveURL('/?day=2027-09-28');
+    await expect(fullestDay(page)).toHaveCount(0);
+    expect((await measureSummary(page)).summary.height).toBe(36);
+  });
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [1024, 768],
+  [390, 844],
+  [360, 740],
+] as const) {
+  test(`at ${width} px a finger hits the button to the fullest day and nothing scrolls sideways`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: true });
+    const page = await context.newPage();
+    await serve(page, garden);
+    await page.goto('/?day=2027-01-05');
+    await expect(fullestDay(page)).toBeVisible();
+    await lettersAreThere(page);
+    expect(await sidewaysOf(page)).toBe(0);
+    expect((await fullestDay(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await context.close();
+  });
+}
+
+test('the line above the map leaves the map a height on a phone held sideways', async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    viewport: { width: 740, height: 360 },
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  await serve(page, garden);
+  await page.goto('/?day=2027-01-05');
+  await expect(fullestDay(page)).toBeVisible();
+  await lettersAreThere(page);
+  expect((await page.locator('app-garden-map').boundingBox())!.height).toBe(160);
+  await context.close();
+});
+
+for (const [width, height] of [
+  [390, 844],
+  [360, 740],
+] as const) {
+  test(`at ${width} px the longest button fits, also in larger letters, with its date on one line`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: true });
+    const page = await context.newPage();
+    await serve(page, large);
+    await page.goto('/?day=2026-12-31');
+    await expect(fullestDay(page)).toHaveText(longButton);
+    const usual = await measureSummary(page);
+    expect(await sidewaysOf(page)).toBe(0);
+
+    // The reader's own size of letters, in which the text needs a second line.
+    await page.addStyleTag({ content: ':root { font-size: 24px; }' });
+    const larger = await measureSummary(page);
+    expect(larger.button!.rows).toBe(2);
+    expect(larger.button!.box.height).toBeGreaterThan(usual.button!.box.height);
+
+    for (const { summary, sentence, button } of [usual, larger]) {
+      expect(button!.overflow).toBe(0);
+      expect(button!.dateRows).toBe(1);
+      expectInside(button!.letters, button!.box);
+      expectInside(button!.box, summary);
+      expect(button!.box.height).toBeGreaterThanOrEqual(44);
+      // In a row of its own.
+      expect(button!.box.top).toBeGreaterThanOrEqual(sentence.box.bottom);
+    }
+    await context.close();
   });
 }

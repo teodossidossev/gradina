@@ -1,4 +1,4 @@
-import type { Day } from './day.ts';
+import { daysBetween, type Day } from './day.ts';
 import type { Bed, Garden, Planting } from './garden.ts';
 
 // The middle of a plant in centimetres from the bed's north-west corner.
@@ -53,6 +53,57 @@ export function standingOn(garden: Garden, bedId: string, day: Day): Planting[] 
     const stage = stageOn(planting, day);
     return planting.bed === bedId && (stage === 'growing' || stage === 'harvest');
   });
+}
+
+export interface BedsInUse {
+  // With a plant on the day.
+  standing: Bed[];
+  // Those of them in which something is picked.
+  picked: Bed[];
+}
+
+export function bedsOn(garden: Garden, day: Day): BedsInUse {
+  const used = garden.beds
+    .map((bed) => ({ bed, plantings: standingOn(garden, bed.id, day) }))
+    .filter(({ plantings }) => plantings.length > 0);
+  const picked = used.filter(({ plantings }) =>
+    plantings.some((planting) => stageOn(planting, day) === 'harvest'),
+  );
+  return { standing: used.map(({ bed }) => bed), picked: picked.map(({ bed }) => bed) };
+}
+
+// How far from a day its fullest day may lie, in days.
+const FULLEST_WITHIN = 365;
+
+// The day on which something is picked in the most beds, when these are more than on `day`: the
+// earliest such day ahead, and only when there is none the earliest one behind. The number of picked
+// beds grows only when a harvest begins, so no other day can be the first of the fullest ones.
+export function fullestDay(garden: Garden, day: Day): Day | null {
+  const pickedOn = (one: Day): number => bedsOn(garden, one).picked.length;
+  const least = pickedOn(day);
+  const starts = garden.plantings
+    .flatMap(({ harvest }) => (harvest === null ? [] : [harvest.from]))
+    .sort();
+  const fullestOf = (days: Day[]): Day | null => {
+    const counted = days.map((one) => ({ day: one, picked: pickedOn(one) }));
+    const most = Math.max(...counted.map(({ picked }) => picked));
+    return most > least ? (counted.find(({ picked }) => picked === most)?.day ?? null) : null;
+  };
+  // Distances and not end days, since a day after the year 9999 does not compare as text.
+  const within = (from: number, to: number): Day[] =>
+    starts.filter((start) => {
+      const away = daysBetween(day, start);
+      return away >= from && away <= to;
+    });
+  return fullestOf(within(1, FULLEST_WITHIN)) ?? fullestOf(within(-FULLEST_WITHIN, -1));
+}
+
+// The first day after `day` on which something is planted or sown in the bed.
+export function nextPlantingDay(garden: Garden, bedId: string, day: Day): Day | null {
+  const days = garden.plantings
+    .filter(({ bed, from }) => bed === bedId && from > day)
+    .map(({ from }) => from);
+  return days.sort()[0] ?? null;
 }
 
 // The plantings that are in the bed, or raised for it, on some day of the year, by their first day in

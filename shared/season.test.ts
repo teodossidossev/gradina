@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { addDays } from './day.ts';
 import type { Bed, Garden, Planting } from './garden.ts';
 import {
+  bedsOn,
   countOf,
   eventsBetween,
+  fullestDay,
+  nextPlantingDay,
   pickedBetween,
   placesOf,
   plantingsOfYear,
@@ -128,6 +132,153 @@ test('a bed holds what is in it on that day, not its seedlings and not other bed
   assert.deepEqual(idsOn('2027-04-08'), ['stays', 'tomatoes']);
   assert.deepEqual(idsOn('2027-09-30'), ['stays', 'tomatoes']);
   assert.deepEqual(idsOn('2027-10-01'), ['stays']);
+});
+
+// Beds `b0`, `b1` and so on, and `[bed, from, to]` for each harvest. A plant stands in its bed from a
+// month before the harvest to its last day, and no garden here tells anything of the stages before.
+function pickedIn(beds: number, harvests: [number, string, string][]): Garden {
+  return {
+    ...gardenOf(
+      harvests.map(([index, from, to], number) => ({
+        ...tomatoes,
+        id: `picked-${number}`,
+        bed: `b${index}`,
+        seedlings: null,
+        from: addDays(from, -30),
+        to,
+        harvest: { from, to },
+      })),
+    ),
+    beds: Array.from({ length: beds }, (_, index) => ({ ...bed, id: `b${index}` })),
+  };
+}
+
+const idsOf = (beds: Bed[]): string[] => beds.map(({ id }) => id);
+
+test('beds count once with a plant on the day, and as picked while something in them is', () => {
+  const garden: Garden = {
+    ...gardenOf([
+      tomatoes,
+      { ...tomatoes, id: 'beside-them', harvest: null },
+      { ...tomatoes, id: 'elsewhere', bed: 'other', harvest: null },
+    ]),
+    beds: [bed, { ...bed, id: 'other' }, { ...bed, id: 'empty' }],
+  };
+  const on = (day: string): string[][] => {
+    const { standing, picked } = bedsOn(garden, day);
+    return [idsOf(standing), idsOf(picked)];
+  };
+  assert.deepEqual(on('2027-04-07'), [[], []]);
+  assert.deepEqual(on('2027-04-08'), [['round', 'other'], []]);
+  assert.deepEqual(on('2027-06-19'), [['round', 'other'], []]);
+  assert.deepEqual(on('2027-06-20'), [['round', 'other'], ['round']]);
+  assert.deepEqual(on('2027-09-15'), [['round', 'other'], ['round']]);
+  assert.deepEqual(on('2027-09-16'), [['round', 'other'], []]);
+  assert.deepEqual(on('2027-10-01'), [[], []]);
+});
+
+test('the fullest day is the first day on which the most beds are picked', () => {
+  const garden = pickedIn(3, [
+    [0, '2027-06-01', '2027-08-31'],
+    [1, '2027-07-05', '2027-07-20'],
+    [2, '2027-08-25', '2027-08-31'],
+    // The same bed twice is no fuller.
+    [0, '2027-08-20', '2027-08-31'],
+    [1, '2027-08-28', '2027-08-31'],
+  ]);
+  assert.equal(fullestDay(garden, '2027-01-05'), '2027-08-28');
+});
+
+test('of equally full days ahead the earliest is the fullest', () => {
+  const garden = pickedIn(2, [
+    [1, '2027-09-01', '2027-09-10'],
+    [0, '2027-06-01', '2027-06-10'],
+  ]);
+  assert.equal(fullestDay(garden, '2027-01-05'), '2027-06-01');
+  assert.equal(fullestDay(garden, '2027-06-11'), '2027-09-01');
+});
+
+test('a day after the last harvest leads back to the fullest day of the year before it', () => {
+  const garden = pickedIn(2, [
+    [0, '2027-06-01', '2027-08-10'],
+    [1, '2027-07-05', '2027-08-10'],
+  ]);
+  assert.equal(fullestDay(garden, '2027-12-01'), '2027-07-05');
+});
+
+test('of equally full days behind the earliest in the calendar is the fullest', () => {
+  const garden = pickedIn(2, [
+    [1, '2027-09-01', '2027-09-10'],
+    [0, '2027-06-01', '2027-06-10'],
+  ]);
+  assert.equal(fullestDay(garden, '2027-12-01'), '2027-06-01');
+});
+
+test('a fuller day ahead comes before one behind that is fuller still', () => {
+  const garden = pickedIn(2, [
+    [0, '2027-06-01', '2027-06-10'],
+    [1, '2027-06-01', '2027-06-10'],
+    [0, '2028-05-01', '2028-05-10'],
+  ]);
+  assert.equal(fullestDay(garden, '2027-12-01'), '2028-05-01');
+});
+
+test('without a harvest there is no fullest day', () => {
+  assert.equal(fullestDay(gardenOf([]), '2027-06-20'), null);
+  assert.equal(fullestDay(gardenOf([{ ...tomatoes, harvest: null }]), '2027-06-20'), null);
+});
+
+test('a harvest is offered up to 365 days ahead and not later', () => {
+  const garden = pickedIn(1, [[0, '2028-06-01', '2028-06-10']]);
+  // 29 February lies between them.
+  assert.equal(fullestDay(garden, '2027-06-02'), '2028-06-01');
+  assert.equal(fullestDay(garden, '2027-06-01'), null);
+});
+
+test('a harvest is offered down to 365 days behind and not earlier', () => {
+  const garden = pickedIn(1, [[0, '2027-06-01', '2027-06-10']]);
+  assert.equal(fullestDay(garden, '2028-05-31'), '2027-06-01');
+  assert.equal(fullestDay(garden, '2028-06-01'), null);
+});
+
+test('the day itself is not its fullest day, but the one after it and the one before it are', () => {
+  const garden = pickedIn(1, [[0, '2027-06-01', '2027-06-01']]);
+  assert.equal(fullestDay(garden, '2027-05-31'), '2027-06-01');
+  assert.equal(fullestDay(garden, '2027-06-01'), null);
+  assert.equal(fullestDay(garden, '2027-06-02'), '2027-06-01');
+});
+
+test('a harvest is still ahead in the last year that a day can name', () => {
+  const garden = pickedIn(1, [[0, '9999-07-01', '9999-07-10']]);
+  assert.equal(fullestDay(garden, '9999-06-01'), '9999-07-01');
+  assert.equal(fullestDay(garden, '9999-12-31'), '9999-07-01');
+});
+
+test('a garden that is never half full offers its fullest day and none that is no fuller', () => {
+  const garden = pickedIn(6, [
+    [0, '2027-05-01', '2027-05-10'],
+    [0, '2027-06-01', '2027-07-31'],
+    [1, '2027-07-05', '2027-07-31'],
+    [2, '2027-09-01', '2027-09-10'],
+    [3, '2027-09-05', '2027-09-10'],
+  ]);
+  assert.equal(fullestDay(garden, '2027-01-05'), '2027-07-05');
+  assert.ok(2 * bedsOn(garden, '2027-07-05').standing.length < garden.beds.length);
+  // Ahead of it are a poorer day and an equal one, behind it two poorer ones.
+  assert.equal(fullestDay(garden, '2027-07-05'), null);
+});
+
+test('a bed waits for the first planting that is still to come into it', () => {
+  const garden = gardenOf([
+    { ...tomatoes, id: 'later', from: '2028-03-01' },
+    { ...tomatoes, id: 'elsewhere', bed: 'other', from: '2027-11-01' },
+    { ...tomatoes, id: 'next', from: '2028-02-20' },
+    tomatoes,
+  ]);
+  assert.equal(nextPlantingDay(garden, 'round', '2027-10-01'), '2028-02-20');
+  assert.equal(nextPlantingDay(garden, 'round', '2028-02-19'), '2028-02-20');
+  assert.equal(nextPlantingDay(garden, 'round', '2028-02-20'), '2028-03-01');
+  assert.equal(nextPlantingDay(garden, 'round', '2028-03-01'), null);
 });
 
 test('the plantings of a year in a bed come by their first day, not those of other beds', () => {
