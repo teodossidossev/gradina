@@ -13,6 +13,8 @@ test('without settings the site has its usual port and folder, and nobody else h
     owners: [],
     assistant: 'codex',
     place: null,
+    topic: null,
+    address: null,
     commit: null,
   };
   assert.deepEqual(readSettings({}), usual);
@@ -25,6 +27,8 @@ test('without settings the site has its usual port and folder, and nobody else h
       GRADINA_OWNERS: '',
       GRADINA_ASSISTANT: '',
       GRADINA_PLACE: '',
+      GRADINA_NTFY_TOPIC: '',
+      GRADINA_ADDRESS: '',
       GRADINA_COMMIT: '',
     }),
     usual,
@@ -104,6 +108,71 @@ test('the place is a latitude and a longitude, and anything else is refused by t
       () => readSettings({ GRADINA_PLACE: place }),
       /^Error: GRADINA_PLACE .+\.$/,
       place,
+    );
+  }
+});
+
+test('a topic that ntfy would not take is refused by the name of the setting, without telling it', () => {
+  for (const topic of ['a', 'Made-up_Topic-07', 'x'.repeat(64)]) {
+    assert.equal(readSettings({ GRADINA_NTFY_TOPIC: topic }).topic, topic);
+  }
+  for (const topic of [
+    'x'.repeat(65),
+    'made up',
+    'made-up ',
+    'made-up\n',
+    'made/up',
+    'made.up',
+    'градина',
+    ' ',
+  ]) {
+    // The same words for each of them, so none of them is in the log.
+    assert.throws(
+      () => readSettings({ GRADINA_NTFY_TOPIC: topic }),
+      { message: 'GRADINA_NTFY_TOPIC has to be 1 to 64 of the characters a-z, A-Z, 0-9, - and _.' },
+      topic,
+    );
+  }
+});
+
+test('the address of the site keeps its port, and a slash at its end says nothing', () => {
+  for (const [text, address] of [
+    ['https://garden.example.ts.net:8443', 'https://garden.example.ts.net:8443'],
+    ['https://garden.example.ts.net', 'https://garden.example.ts.net'],
+    ['https://garden.example.ts.net:8443/', 'https://garden.example.ts.net:8443'],
+    ['http://[::1]:8791', 'http://[::1]:8791'],
+    ['http://127.0.0.1:1', 'http://127.0.0.1:1'],
+    ['http://127.0.0.1:65535', 'http://127.0.0.1:65535'],
+  ] as const) {
+    assert.equal(readSettings({ GRADINA_ADDRESS: text }).address, address);
+  }
+});
+
+test('what is not the whole address of a site is refused by the name of the setting', () => {
+  for (const address of [
+    'garden.example.ts.net',
+    'garden.example.ts.net:8443',
+    '//garden.example.ts.net',
+    'ftp://garden.example.ts.net',
+    'https://',
+    'https:garden.example.ts.net',
+    'https://garden.example.ts.net:0',
+    'https://garden.example.ts.net:65536',
+    'https://garden.example.ts.net:port',
+    'https://garden.example.ts.net/calendar',
+    'https://garden.example.ts.net?day=2027-04-08',
+    'https://garden.example.ts.net#day',
+    'https://somebody@garden.example.ts.net',
+    'https://garden.example.ts.net ',
+    'https://garden.example.ts.net,https://other.example.ts.net',
+    'https://garden.example.ts.net,other.example.ts.net',
+    'https://*.example.ts.net',
+    ' ',
+  ]) {
+    assert.throws(
+      () => readSettings({ GRADINA_ADDRESS: address }),
+      /^Error: GRADINA_ADDRESS .+\.$/,
+      address,
     );
   }
 });

@@ -23,6 +23,11 @@ export interface Settings {
   assistant: Assistant;
   // The nearest town, for the forecast, or null when the site has none.
   place: Coordinates | null;
+  // The secret topic of ntfy for the message of the day, or null when there is none to send.
+  topic: string | null;
+  // Where the site is opened, such as https://garden.example.ts.net:8443, without a slash at the end.
+  // Null when nobody has told it.
+  address: string | null;
   // The commit of the installed release, or null when the site runs from a checkout.
   commit: string | null;
 }
@@ -39,6 +44,8 @@ export function readSettings(env: Environment): Settings {
     owners: listOf(env['GRADINA_OWNERS']),
     assistant: readAssistant(env),
     place: readPlace(env),
+    topic: readTopic(env),
+    address: readAddress(env),
     commit: env['GRADINA_COMMIT'] || null,
   };
 }
@@ -89,6 +96,36 @@ function readPlace(env: Environment): Coordinates | null {
     );
   }
   return place;
+}
+
+function readTopic(env: Environment): string | null {
+  const text = env['GRADINA_NTFY_TOPIC'];
+  if (!text) {
+    return null;
+  }
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(text)) {
+    // Without the value, because whoever reads the log could then read the messages too.
+    throw new Error(
+      'GRADINA_NTFY_TOPIC has to be 1 to 64 of the characters a-z, A-Z, 0-9, - and _.',
+    );
+  }
+  return text;
+}
+
+function readAddress(env: Environment): string | null {
+  const text = env['GRADINA_ADDRESS'];
+  if (!text) {
+    return null;
+  }
+  // `URL` alone would also take a path, a login, spaces around it and a list with commas.
+  const isPlain = /^https?:\/\/([\p{L}\p{N}._-]+|\[[\da-f:.]+\])(:\d+)?\/?$/iu.test(text);
+  const url = isPlain ? URL.parse(text) : null;
+  if (url === null || url.port === '0') {
+    throw new Error(
+      `GRADINA_ADDRESS has to be the whole address of the site without a path, such as https://garden.example.ts.net:8443, but it is "${text}".`,
+    );
+  }
+  return url.origin;
 }
 
 function listOf(text = ''): string[] {
