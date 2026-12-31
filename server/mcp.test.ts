@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { Chore, Garden, JournalEntry } from '../shared/garden.ts';
-import { siteServer } from './http.ts';
+import { siteServer, type SiteOptions } from './http.ts';
 import { openStore, type Store } from './store.ts';
+import type { ForecastDay } from './weather.ts';
 
 const SAMPLE = JSON.parse(
   readFileSync(new URL('../samples/garden.json', import.meta.url), 'utf8'),
@@ -32,20 +33,29 @@ beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), 'gradina-'));
   store = openStore(folder);
   store.importGarden(SAMPLE, { who: THIS_COMPUTER, replace: false });
-  server = siteServer({ web: folder, store, hosts: [TAILNET], owners: ['owner@example.com'] });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  client = clientOf('legacy');
-  await connect(client);
+  await openSite();
 });
 
 afterEach(async () => {
   mock.reset();
-  await client.close();
-  await new Promise((resolve) => server.close(resolve));
+  await closeSite();
   store.close();
   rmSync(folder, { recursive: true });
 });
+
+async function openSite(options: Pick<SiteOptions, 'weather'> = {}): Promise<void> {
+  const owners = ['owner@example.com'];
+  server = siteServer({ web: folder, store, hosts: [TAILNET], owners, ...options });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  client = clientOf('legacy');
+  await connect(client);
+}
+
+async function closeSite(): Promise<void> {
+  await client.close();
+  await new Promise((resolve) => server.close(resolve));
+}
 
 const clientOf = (mode: 'legacy' | 'auto') =>
   new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } });
@@ -92,7 +102,7 @@ function post(
   });
 }
 
-test('a client of either protocol finds the nine tools and the instructions', async () => {
+test('a client of either protocol finds the ten tools and the instructions', async () => {
   for (const mode of ['legacy', 'auto'] as const) {
     const one = clientOf(mode);
     await connect(one);
@@ -105,6 +115,7 @@ test('a client of either protocol finds the nine tools and the instructions', as
       'read_journal',
       'read_note',
       'read_plantings',
+      'read_weather',
       'tick_work',
       'undo_change',
     ]);
@@ -404,6 +415,76 @@ test('today is the day where the server stands', async (context) => {
   assert.equal((await ask<Ground>('read_garden')).today, '2027-04-15');
   process.env['TZ'] = 'Pacific/Niue';
   assert.equal((await ask<Ground>('read_garden')).today, '2027-04-14');
+});
+
+const FORECAST: ForecastDay[] = [
+  { day: '2027-04-14', minC: 3.1, maxC: 14.2, rainMm: 0.4, code: 61, gustKmh: 24.1 },
+  { day: '2027-04-15', minC: -0.4, maxC: 11, rainMm: 0, code: 0, gustKmh: 18 },
+  { day: '2027-04-16', minC: 2, maxC: 13.7, rainMm: 0, code: 1, gustKmh: 15.5 },
+  { day: '2027-04-17', minC: 5.5, maxC: 17.9, rainMm: 0, code: 2, gustKmh: 30.2 },
+  { day: '2027-04-18', minC: 6.1, maxC: 19.3, rainMm: 1.2, code: 51, gustKmh: 28.8 },
+  { day: '2027-04-19', minC: 7, maxC: 21, rainMm: 8.6, code: 95, gustKmh: 61.9 },
+  { day: '2027-04-20', minC: 4.9, maxC: 16.4, rainMm: 3, code: 63, gustKmh: 40 },
+];
+
+async function reopenWithWeather(weather: SiteOptions['weather']): Promise<void> {
+  await closeSite();
+  await openSite({ weather });
+}
+
+test('the seven days of the forecast are read with the day of today, also without a garden', async () => {
+  await reopenWithWeather(() => Promise.resolve(FORECAST));
+  fixToday();
+  const whole = { today: '2027-04-14', days: FORECAST };
+  assert.deepEqual(await ask('read_weather'), whole);
+  store.undo(1, { who: THIS_COMPUTER, via: 'site' });
+  assert.deepEqual(await ask('read_weather'), whole);
+});
+
+test('a call that leaves the arguments out reads the forecast too', async () => {
+  await reopenWithWeather(() => Promise.resolve(FORECAST));
+  const { structuredContent, isError } = await client.callTool({ name: 'read_weather' });
+  assert.notEqual(isError, true);
+  assert.deepEqual((structuredContent as { days: unknown }).days, FORECAST);
+});
+
+test('today is the day on which the forecast has come, also when midnight passed meanwhile', async () => {
+  await reopenWithWeather(() => {
+    mock.timers.setTime(Date.parse('2027-04-15T12:00:00Z'));
+    return Promise.resolve(FORECAST.slice(1));
+  });
+  fixToday();
+  assert.equal((await ask<{ today: string }>('read_weather')).today, '2027-04-15');
+});
+
+test('a forecast that did not come is an empty list and no error', async () => {
+  await reopenWithWeather(() => Promise.resolve([]));
+  fixToday();
+  assert.deepEqual(await ask('read_weather'), { today: '2027-04-14', days: [] });
+});
+
+test('a site that was given no forecast answers an empty list and no error', async () => {
+  fixToday();
+  assert.deepEqual(await ask('read_weather'), { today: '2027-04-14', days: [] });
+});
+
+test('the description of the forecast tells its units, the night after a day and what an empty list means', async () => {
+  const { tools } = await client.listTools();
+  const { description = '', annotations } =
+    tools.find(({ name }) => name === 'read_weather') ?? assert.fail('there is no such tool');
+  for (const text of [
+    /\(day, as 2027-04-15\)/,
+    /minC and maxC.*°C/,
+    /rainMm.*millimetres/,
+    /WMO weather code \(code,/,
+    /gustKmh.*km\/h/,
+    /dawn.*the night after a day is minC of the next day/,
+    /open air of the nearest town/,
+    /empty list means that there is no forecast now/,
+  ]) {
+    assert.match(description, text);
+  }
+  assert.equal(annotations?.readOnlyHint, true);
 });
 
 test('plantings are found by bed, crop, variety and days, whole and by their first day', async () => {
@@ -1212,6 +1293,15 @@ test('a failure of the server does not tell its text to the client', async () =>
   assert.match(String(printed.mock.calls[0]?.arguments[0]), /disk secret/);
 });
 
+test('a failure that comes later, while the forecast is awaited, does not tell its text either', async () => {
+  await reopenWithWeather(() => Promise.reject(new Error('disk secret')));
+  const printed = mock.method(console, 'error', () => undefined);
+  const { error, message } = await refused('read_weather', {});
+  assert.equal(error, 'internal');
+  assert.doesNotMatch(message, /secret/);
+  assert.match(String(printed.mock.calls[0]?.arguments[0]), /disk secret/);
+});
+
 test('the schema of an operation explains the fields of a garden', async () => {
   const { tools } = await client.listTools();
   const schema = JSON.stringify(tools.find(({ name }) => name === 'change_garden')?.inputSchema);
@@ -1268,6 +1358,7 @@ test('arguments outside their limits are refused with their names', async () => 
     ['read_journal', { year: 2201 }, 'year'],
     ['read_journal', { year: '2027' }, 'year'],
     ['read_journal', { variety: 'tomato-dawn' }, 'arguments'],
+    ['read_weather', { day: '2027-04-15' }, 'arguments'],
     ['tick_work', { done: true }, 'work'],
     ['tick_work', { work: 'thyme:plant' }, 'done'],
     ['tick_work', { work: 'thyme:plant', done: true, day: '2026-02-29' }, 'day'],
