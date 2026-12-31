@@ -1,12 +1,42 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import {
+  afterRenderEffect,
+  Component,
+  computed,
+  DestroyRef,
+  effect,
+  ElementRef,
+  inject,
+  signal,
+  viewChildren,
+} from '@angular/core';
 import { cropsOfYear, harvestOf, yearsCounted, type CropOfYear } from '../../../shared/crops.ts';
 import type { Garden } from '../../../shared/garden.ts';
 import { PageDay, sameDayIn, yearsOf } from '../garden/day-bar';
-import { GardenData } from '../garden/garden-data';
-import { amountWords, NBSP, seasonWords, weekWords, wishWords } from '../garden/words';
+import { GardenChanges } from '../garden/garden-changes';
+import { GardenData, remove, set } from '../garden/garden-data';
+import {
+  amountWords,
+  NBSP,
+  seasonWords,
+  weekWords,
+  wishComparisonWords,
+  wishFieldWords,
+  wishOfText,
+  wishWords,
+} from '../garden/words';
 import { SiteNav } from '../site-nav';
 
 const ALPHABET = new Intl.Collator('bg');
+
+const NO_WISH = 'Напиши килограми, например 2,5, или остави полето празно.';
+
+// What the reader has written in the field of a wish and what is not saved yet. A field without it shows
+// the number of its row, also while it has the focus.
+interface Draft {
+  text: string;
+  // Whether it was to be saved and is no wish.
+  isWrong: boolean;
+}
 
 // Every crop with its roots of one year, what they give and how much of it is wanted.
 @Component({
@@ -18,7 +48,12 @@ const ALPHABET = new Intl.Collator('bg');
 })
 export class CropsPage {
   private readonly data = inject(GardenData);
+  private readonly changes = inject(GardenChanges);
   protected readonly place = inject(PageDay);
+
+  // By the id of the crop.
+  private readonly drafts = signal<ReadonlyMap<string, Draft>>(new Map());
+  private readonly fields = viewChildren<ElementRef<HTMLInputElement>>('field');
 
   protected readonly garden = this.data.garden;
   protected readonly state = this.data.state;
@@ -31,10 +66,83 @@ export class CropsPage {
   });
   protected readonly rows = computed(() => {
     const garden = this.garden();
-    return garden === null ? [] : rowsOf(garden, this.year());
+    const isOwner = this.data.isOwner();
+    // Who is no owner any more may still have a write without an answer.
+    const wishOf = ({ crop, wishKg }: CropOfYear): number | null =>
+      isOwner ? this.changes.wishOf(crop.id) : wishKg;
+    return garden === null
+      ? []
+      : rowsOf(garden, this.year(), wishOf).map((row) => ({
+          ...row,
+          field: isOwner ? this.fieldOf(row.id) : null,
+        }));
   });
   // The ids of the crops whose plantings are shown.
   protected readonly open = signal<ReadonlySet<string>>(new Set());
+
+  constructor() {
+    // Before the fields go: some browsers leave a field that is taken away, and others do not.
+    effect(() => {
+      if (!this.data.isOwner()) {
+        this.drafts.set(new Map());
+      }
+    });
+    // Not a binding: „2.5“ in the place of „2,5“ is no other wish, so the binding would see no change
+    // and leave the text as it was written.
+    afterRenderEffect(() => {
+      const rows = this.rows();
+      this.fields().forEach(({ nativeElement }, index) => {
+        const text = rows[index]?.field?.text ?? '';
+        // The same text once more would move the cursor.
+        if (nativeElement.value !== text) {
+          nativeElement.value = text;
+        }
+      });
+    });
+    // The way back in the browser leaves a field too, without telling it.
+    inject(DestroyRef).onDestroy(() => [...this.drafts().keys()].forEach((id) => this.save(id)));
+  }
+
+  protected write(id: string, event: Event): void {
+    const { value: text } = event.target as HTMLInputElement;
+    set(this.drafts, id, { text, isWrong: false });
+  }
+
+  protected save(id: string): void {
+    const draft = this.drafts().get(id);
+    if (draft === undefined) {
+      return;
+    }
+    const kg = wishOfText(draft.text);
+    if (kg === undefined) {
+      set(this.drafts, id, { ...draft, isWrong: true });
+      return;
+    }
+    // As the field shows them: the assistant may have written more decimals.
+    if (wishFieldWords(kg) !== wishFieldWords(this.changes.wishOf(id))) {
+      this.changes.setWish(id, kg);
+    }
+    remove(this.drafts, id);
+  }
+
+  protected undo(id: string, event: Event): void {
+    // The button goes away, and the keyboard has to stay in its row.
+    (event.target as HTMLElement).closest<HTMLElement>('.wish')?.focus();
+    // A text that is no wish would hide the number that comes back.
+    remove(this.drafts, id);
+    this.changes.undo();
+  }
+
+  private fieldOf(id: string) {
+    const draft = this.drafts().get(id);
+    const isWrong = draft?.isWrong ?? false;
+    return {
+      text: draft?.text ?? wishFieldWords(this.changes.wishOf(id)),
+      isWrong,
+      words: isWrong ? NO_WISH : this.changes.wordsOf(id),
+      canUndo: this.changes.undoable() === id,
+    };
+  }
 
   protected toggle(id: string): void {
     this.open.update((open) =>
@@ -52,7 +160,7 @@ export class CropsPage {
   }
 }
 
-function rowsOf(garden: Garden, year: string) {
+function rowsOf(garden: Garden, year: string, wishOf: (one: CropOfYear) => number | null) {
   const varietyName = new Map(garden.varieties.map(({ id, name }) => [id, name]));
   const bedName = new Map(garden.beds.map(({ id, name }) => [id, name]));
   return cropsOfYear(garden, year)
@@ -60,7 +168,7 @@ function rowsOf(garden: Garden, year: string) {
     .map((one) => ({
       id: one.crop.id,
       name: one.crop.name,
-      ...linesOf(one, year),
+      ...linesOf({ ...one, wishKg: wishOf(one) }, year),
       plantings: one.plantings.map((planting) => ({
         id: planting.id,
         variety: varietyName.get(planting.variety),
@@ -76,6 +184,7 @@ function linesOf({ wishKg, plantings, roots, harvest, pickingDays }: CropOfYear,
   return {
     amount: plantings.length === 0 ? `нищо за${NBSP}${year}` : amountWords(roots, harvest),
     wish: wishKg === null ? null : wishWords(wishKg, harvest),
+    comparison: wishComparisonWords(wishKg, harvest),
     week:
       harvest !== null && harvest.isWhole && pickingDays > 0
         ? weekWords(harvest.kg, pickingDays, wishKg)

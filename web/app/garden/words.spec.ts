@@ -21,6 +21,9 @@ import {
   weekdayOf,
   weekWords,
   weightWords,
+  wishComparisonWords,
+  wishFieldWords,
+  wishOfText,
   wishWords,
   workDaysWords,
 } from './words';
@@ -177,6 +180,61 @@ describe('the words of a weight', () => {
   });
 });
 
+describe('the field of a wish', () => {
+  it.each([
+    [2.5, '2,5'],
+    [60, '60'],
+    [null, ''],
+    [2.255, '2,26'],
+    [10000, '10 000'],
+  ])('shows %s as „%s“', (kg, text) => {
+    expect(plain(wishFieldWords(kg))).toBe(text);
+  });
+
+  it.each([
+    ['45', 45],
+    ['2,5', 2.5],
+    ['2.5', 2.5],
+    [' 2,5 ', 2.5],
+    ['2,', 2],
+    [',5', 0.5],
+    ['10 000', 10000],
+    [`10${NBSP}000`, 10000],
+    ['', null],
+    ['  ', null],
+    // Rounded to two decimals, by the digits that were written.
+    ['1,005', 1.01],
+    ['2,554', 2.55],
+    // The limits hold after the rounding.
+    ['0,01', 0.01],
+    ['0,005', 0.01],
+    ['10000,004', 10000],
+  ])('is read from „%s“ as %s', (text, kg) => {
+    expect(wishOfText(text)).toBe(kg);
+  });
+
+  it.each([
+    'много',
+    '45 кг',
+    '-45',
+    '1e3',
+    '2,5,5',
+    '2 5',
+    ',',
+    'NaN',
+    'Infinity',
+    '9'.repeat(400),
+    '0',
+    '0,004',
+    '0,0049999',
+    '10000,005',
+    '10000,01',
+    '10001',
+  ])('is no wish with „%s“', (text) => {
+    expect(wishOfText(text)).toBeUndefined();
+  });
+});
+
 describe('the words of what a crop gives', () => {
   const whole = (kg: number) => ({ kg, isWhole: true });
   const part = (kg: number) => ({ kg, isWhole: false });
@@ -221,6 +279,20 @@ describe('the words of what a crop gives', () => {
     [10000, '10 000 кг'],
   ])('write a wish of %d kg with at most two decimals', (kg, words) => {
     expect(plain(wishWords(kg, null))).toBe(`искаме ${words}`);
+  });
+
+  it('compare without the wish itself, for a row that has it in a field', () => {
+    expect(plain(wishComparisonWords(45, whole(56)))).toBe('с 11 кг повече');
+    expect(plain(wishComparisonWords(60, whole(56)))).toBe('стига');
+    expect(plain(wishComparisonWords(30, whole(22.5)))).toBe('с 7,5 кг по-малко');
+  });
+
+  it.each([
+    ['without a wish', null, whole(56)],
+    ['with an unknown harvest', 60, null],
+    ['with a harvest that is known in part', 60, part(52.5)],
+  ])('have no comparison %s', (_, wishKg, harvest) => {
+    expect(wishComparisonWords(wishKg, harvest)).toBe('');
   });
 
   it('tell the same for a week of picking', () => {

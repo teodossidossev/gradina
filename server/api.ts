@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { LEAST_WISH_KG, MOST_WISH_KG } from '../shared/crops.ts';
 import type { Day } from '../shared/day.ts';
 import { day } from '../shared/garden.ts';
 import type { Tick } from '../shared/works.ts';
@@ -40,6 +41,11 @@ const REFUSALS: Partial<Record<StoreError['code'], string>> = {
 };
 
 const tickBody = z.strictObject({ day: day.optional() });
+// The crop whose wish after the undo is asked for.
+const undoBody = z.object({ crop: z.string() });
+const wishBody = z.strictObject({
+  kg: z.number().min(LEAST_WISH_KG).max(MOST_WISH_KG).nullable(),
+});
 
 export function gardenApi({ store, health }: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
@@ -54,8 +60,11 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
     const method = request.method === 'HEAD' ? 'GET' : request.method;
     const undo = /^\/api\/changes\/([^/]+)\/undo$/.exec(pathname);
     const tick = /^\/api\/ticks\/([^/]+)$/.exec(pathname);
+    const wish = /^\/api\/crops\/([^/]+)\/wish$/.exec(pathname);
     if (method === 'POST' && undo !== null) {
       await answerUndo(request, response, visitor, String(undo[1]));
+    } else if (method === 'PUT' && wish !== null) {
+      await answerWish(request, response, visitor, String(wish[1]));
     } else if (method === 'PUT' && tick !== null) {
       await answerTick(request, response, visitor, String(tick[1]));
     } else if (method === 'DELETE' && tick !== null) {
@@ -94,7 +103,8 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
       sendJson(response, 413, { error: 'too_large' });
       return;
     }
-    if (jsonOf(body) === undefined) {
+    const wanted = jsonOf(body);
+    if (wanted === undefined) {
       sendJson(response, 400, { error: 'bad_request' });
       return;
     }
@@ -108,6 +118,73 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
       ({ change } = store.undo(Number(number), { who: { login, name }, via: 'site' }));
     } catch (error) {
       sendRefusal(response, error);
+      return;
+    }
+    // A page may not have read yet what stood there before the change that it takes back.
+    const crop = undoBody.safeParse(wanted).data?.crop;
+    sendJson(response, 200, crop === undefined ? change : { ...change, wishKg: wishNow(crop) });
+  }
+
+  function wishNow(id: string): number | null {
+    return store.read().garden?.crops.find((crop) => crop.id === id)?.wishKg ?? null;
+  }
+
+  async function answerWish(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+    part: string,
+  ): Promise<void> {
+    if (!mayChange(request.headers, visitor)) {
+      sendJson(response, 403, { error: 'forbidden' });
+      return;
+    }
+    const body = await readBody(request);
+    if (body === null) {
+      sendJson(response, 413, { error: 'too_large' });
+      return;
+    }
+    const wanted = wishBody.safeParse(jsonOf(body));
+    if (!wanted.success) {
+      sendJson(response, 400, { error: 'bad_request' });
+      return;
+    }
+    const { garden } = store.read();
+    if (garden === null) {
+      sendJson(response, 404, { error: 'no_garden' });
+      return;
+    }
+    const id = decoded(part);
+    const crop = garden.crops.find((one) => one.id === id);
+    if (crop === undefined) {
+      sendJson(response, 404, { error: 'not_found' });
+      return;
+    }
+    const { kg } = wanted.data;
+    // The store takes a null in the place of no field for a change.
+    if ((crop.wishKg ?? null) === kg) {
+      sendNothing(response);
+      return;
+    }
+    let change: Change;
+    try {
+      const { login, name } = visitor;
+      ({ change } = store.change(
+        [{ do: 'change', list: 'crops', id: crop.id, fields: { wishKg: kg } }],
+        { who: { login, name }, via: 'site', summary: wishSummary(crop.name, kg) },
+      ));
+    } catch (error) {
+      // Another process may have written since the garden was read.
+      const code = error instanceof StoreError ? error.code : null;
+      if (code === 'no_change') {
+        sendNothing(response);
+      } else if (code === 'no_garden') {
+        sendJson(response, 404, { error: code });
+      } else if (code === 'invalid_operation') {
+        sendJson(response, 404, { error: 'not_found' });
+      } else {
+        throw error;
+      }
       return;
     }
     sendJson(response, 200, change);
@@ -167,8 +244,7 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
       sendRefusal(response, error);
       return;
     }
-    response.writeHead(204, { 'cache-control': 'no-store' });
-    response.end();
+    sendNothing(response);
   }
 
   return { handle, close: () => listeners.close() };
@@ -180,6 +256,20 @@ export function sendJson(response: ServerResponse, status: number, body: unknown
     'cache-control': 'no-store',
   });
   response.end(JSON.stringify(body));
+}
+
+function sendNothing(response: ServerResponse): void {
+  response.writeHead(204, { 'cache-control': 'no-store' });
+  response.end();
+}
+
+// „Домат: искаме 2,5 кг.“ The number is written as on the pages, but with plain spaces.
+function wishSummary(crop: string, kg: number | null): string {
+  if (kg === null) {
+    return `${crop}: без желание.`;
+  }
+  const number = new Intl.NumberFormat('bg', { maximumFractionDigits: 2 }).format(kg);
+  return `${crop}: искаме ${number.replace(/\s/g, ' ')} кг.`;
 }
 
 function sendRefusal(response: ServerResponse, error: unknown): void {

@@ -1,5 +1,11 @@
 import { InjectionToken } from '@angular/core';
-import { surplusOf, weeksOf, type Harvest } from '../../../shared/crops.ts';
+import {
+  LEAST_WISH_KG,
+  MOST_WISH_KG,
+  surplusOf,
+  weeksOf,
+  type Harvest,
+} from '../../../shared/crops.ts';
 import type { Day } from '../../../shared/day.ts';
 import type { Bed, Crop, Garden, Planting, Variety } from '../../../shared/garden.ts';
 import { countOf, placesOf, type EventKind, type GardenEvent } from '../../../shared/season.ts';
@@ -160,13 +166,43 @@ export function amountWords(roots: number, harvest: Harvest | null): string {
 // What is wanted of a crop, and whether its harvest is enough where that can be told.
 export function wishWords(wishKg: number, harvest: Harvest | null): string {
   const wish = `искаме ${numberWords(wishKg)}${NBSP}кг`;
-  if (harvest === null || !harvest.isWhole) {
-    return wish;
+  const comparison = wishComparisonWords(wishKg, harvest);
+  return comparison === '' ? wish : `${wish}, ${comparison}`;
+}
+
+// The comparison alone: „стига“, „с 11 кг повече“. Empty where nothing can be compared.
+export function wishComparisonWords(wishKg: number | null, harvest: Harvest | null): string {
+  if (wishKg === null || harvest === null || !harvest.isWhole) {
+    return '';
   }
   const surplus = surplusOf(harvest.kg, wishKg);
   return surplus === 0
-    ? `${wish}, стига`
-    : `${wish}, с${NBSP}${weightWords(Math.abs(surplus))} ${surplus < 0 ? 'по-малко' : 'повече'}`;
+    ? 'стига'
+    : `с${NBSP}${weightWords(Math.abs(surplus))} ${surplus < 0 ? 'по-малко' : 'повече'}`;
+}
+
+// A wish as it stands in its field, which is empty when nothing is wanted.
+export const wishFieldWords = (wishKg: number | null): string =>
+  wishKg === null ? '' : numberWords(wishKg);
+
+// Digits, also in groups of three as the field shows them, with a comma or a point.
+const WISH_TEXT = /^(\d+|\d{1,3}(\s\d{3})+)?([.,]\d*)?$/;
+
+// The other way: what a reader has written in the field, or undefined when it is no wish.
+export function wishOfText(text: string): number | null | undefined {
+  const written = text.trim();
+  if (written === '') {
+    return null;
+  }
+  if (!WISH_TEXT.test(written)) {
+    return undefined;
+  }
+  // Moved by its text and not multiplied, or 1,005 would be a little less than it is.
+  const hundredths = Math.round(
+    Number(`${written.replace(/\s/g, '').replace(',', '.')}e${DECIMALS}`),
+  );
+  const kg = hundredths / 10 ** DECIMALS;
+  return kg >= LEAST_WISH_KG && kg <= MOST_WISH_KG ? kg : undefined;
 }
 
 // The same for one week of so many days of picking.

@@ -1,6 +1,10 @@
 import { Location } from '@angular/common';
 import { provideHttpClient } from '@angular/common/http';
-import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+  type TestRequest,
+} from '@angular/common/http/testing';
 import { provideLocationMocks, type SpyLocation } from '@angular/common/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
@@ -284,6 +288,636 @@ describe('CropsPage', () => {
       await pass(300);
       expect(address()).toBe('/crops?day=2027-02-28&bed=crate-1');
     });
+  });
+
+  describe('for an owner', () => {
+    const NOT_SAVED = 'Не се записа. Опитай пак.';
+    const NOT_UNDONE = 'Не се върна. Опитай пак.';
+    const HOW = 'Напиши килограми, например 2,5, или остави полето празно.';
+
+    // The garden at a version, with these wishes in the place of its own.
+    const answerAt = async (
+      version: number,
+      wishes: Record<string, number | null> = {},
+      owner = true,
+    ): Promise<void> => {
+      const crops = garden.crops.map((crop) =>
+        crop.id in wishes ? { ...crop, wishKg: wishes[crop.id] } : crop,
+      );
+      const visitor = { name: 'Стопанин', owner };
+      http.expectOne('/api/garden').flush({ garden: { ...garden, crops }, version, visitor });
+      await pass(0);
+    };
+    const openFor = async (wishes?: Record<string, number | null>): Promise<void> => {
+      await openEmpty('/crops');
+      await answerAt(1, wishes);
+    };
+    const readAt = async (
+      version: number,
+      wishes: Record<string, number | null>,
+      owner?: boolean,
+    ): Promise<void> => {
+      line.dispatchEvent(new Event('change'));
+      await answerAt(version, wishes, owner);
+    };
+
+    const fieldOf = (name: string): HTMLInputElement => rowOf(name).querySelector('.wish input')!;
+    const wordsOf = (name: string): string => textsOf('.words', rowOf(name)).join();
+    const undoOf = (name: string): HTMLButtonElement | null =>
+      rowOf(name).querySelector('.wish button');
+    const undoable = (): string[] =>
+      textsOf('h2').filter((name) => undoOf(name) !== null && plain(undoOf(name)!) === 'Върни');
+
+    const write = async (name: string, text: string): Promise<void> => {
+      const field = fieldOf(name);
+      field.focus();
+      field.value = text;
+      field.dispatchEvent(new Event('input'));
+      await pass(0);
+    };
+    const leave = async (name: string): Promise<void> => {
+      fieldOf(name).blur();
+      await pass(0);
+    };
+    const enter = async (name: string): Promise<void> => {
+      fieldOf(name).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await pass(0);
+    };
+    const writeAndLeave = async (name: string, text: string): Promise<void> => {
+      await write(name, text);
+      await leave(name);
+    };
+
+    const wishFor = (crop: string) =>
+      http.expectOne({ method: 'PUT', url: `/api/crops/${crop}/wish` });
+    const undoRequest = (number: number) =>
+      http.expectOne({ method: 'POST', url: `/api/changes/${number}/undo` });
+    const keep = async (crop: string, number: number): Promise<void> => {
+      wishFor(crop).flush({ number });
+      await pass(0);
+    };
+    const lose = async (request: TestRequest): Promise<void> => {
+      request.error(new ProgressEvent('error'));
+      await pass(0);
+    };
+    // The undo of the change 2 is kept, and its crop has this wish again.
+    const giveBack = async (wishKg: number | null): Promise<void> => {
+      undoRequest(2).flush({ number: 3, wishKg });
+      await pass(0);
+    };
+    const pressUndo = async (name: string): Promise<void> => {
+      undoOf(name)!.click();
+      await pass(0);
+    };
+    // The tomato goes from 60 to 45 as the change 2, and the reader has left the field.
+    const openWithSaved = async (): Promise<void> => {
+      await openFor();
+      await writeAndLeave('Домат', '45');
+      await keep('tomato', 2);
+    };
+
+    it('has a field for the wish of every crop, with the comparison after it', async () => {
+      await openFor({ lettuce: 2.5 });
+      expect(textsOf('h2').map((name) => fieldOf(name).value)).toEqual([
+        '60',
+        '12',
+        '',
+        '2,5',
+        '',
+        '',
+        '',
+        '',
+      ]);
+      expect(textsOf('.wish label')[2]).toBe('Искаме от Лук, кг');
+      expect(fieldOf('Лук').labels?.[0]).toBe(rowOf('Лук').querySelector('label'));
+      expect(textsOf('.wish > span', rowOf('Домат'))).toEqual(['кг, стига']);
+      expect(textsOf('.wish > span', rowOf('Лук'))).toEqual(['кг']);
+      expect(linesOf('Домат')).toEqual([
+        '17 корена, около 56 кг',
+        'на седмица, докато се бере: около 3,2 кг, искаме 3,4 кг',
+      ]);
+      expect(undoable()).toEqual([]);
+    });
+
+    it('saves with Enter once, compares anew and offers to take it back', async () => {
+      await openFor();
+      await write('Домат', '45');
+      await enter('Домат');
+      const request = wishFor('tomato');
+      expect(request.request.body).toEqual({ kg: 45 });
+      expect(textsOf('.wish > span', rowOf('Домат'))).toEqual(['кг, с 11 кг повече']);
+      expect(undoable()).toEqual([]);
+      await enter('Домат');
+      request.flush({ number: 2 });
+      await pass(0);
+      await leave('Домат');
+      expect(fieldOf('Домат').value).toBe('45');
+      expect(linesOf('Домат').at(-1)).toContain('искаме 2,6 кг');
+      expect(undoable()).toEqual(['Домат']);
+      expect(wordsOf('Домат')).toBe('');
+    });
+
+    it.each([
+      ['2,5', 2.5, '2,5'],
+      ['2.5', 2.5, '2,5'],
+      ['2.50', 2.5, '2,5'],
+      ['', null, ''],
+    ])('sends „%s“ as %s when the reader leaves the field', async (text, kg, shown) => {
+      await openFor();
+      await writeAndLeave('Домат', text);
+      const request = wishFor('tomato');
+      expect(request.request.body).toEqual({ kg });
+      expect(fieldOf('Домат').value).toBe(shown);
+      request.flush({ number: 2 });
+    });
+
+    it.each(['много', '0,004', '0', '10001'])('keeps „%s“ and says how to write', async (text) => {
+      await openFor();
+      await writeAndLeave('Домат', text);
+      expect(fieldOf('Домат').value).toBe(text);
+      expect(fieldOf('Домат').getAttribute('aria-invalid')).toBe('true');
+      expect(wordsOf('Домат')).toBe(HOW);
+      await readAt(2, { tomato: 50 });
+      expect(fieldOf('Домат').value).toBe(text);
+
+      await writeAndLeave('Домат', '45');
+      expect(wordsOf('Домат')).toBe('');
+      expect(fieldOf('Домат').getAttribute('aria-invalid')).toBeNull();
+      wishFor('tomato').flush({ number: 3 });
+    });
+
+    it('says how to write after Enter too, and a wish that is written then is sent', async () => {
+      await openFor();
+      await write('Домат', 'много');
+      await enter('Домат');
+      expect(wordsOf('Домат')).toBe(HOW);
+      await write('Домат', '45');
+      await enter('Домат');
+      expect(wishFor('tomato').request.body).toEqual({ kg: 45 });
+    });
+
+    it('sends nothing when the number is the same', async () => {
+      // The assistant may write more decimals than the field shows.
+      await openFor({ lettuce: 2.5, cucumber: 2.255 });
+      await writeAndLeave('Маруля', '2.50');
+      expect(fieldOf('Маруля').value).toBe('2,5');
+      await writeAndLeave('Краставица', '2,26 ');
+      expect(fieldOf('Краставица').value).toBe('2,26');
+      await writeAndLeave('Лук', ' ');
+      expect(fieldOf('Лук').value).toBe('');
+    });
+
+    it('moves „Върни“ to the crop that was changed last', async () => {
+      await openWithSaved();
+      expect(undoable()).toEqual(['Домат']);
+      await writeAndLeave('Маруля', '20');
+      expect(undoable()).toEqual([]);
+      await keep('lettuce', 3);
+      expect(undoable()).toEqual(['Маруля']);
+    });
+
+    it('keeps „Върни“ while the reader is on another page', async () => {
+      await openWithSaved();
+      await harness.navigateByUrl('/notes');
+      expect(document.querySelector('.crop')).toBeNull();
+      await harness.navigateByUrl('/crops');
+      page = harness.routeNativeElement as HTMLElement;
+      await pass(0);
+      expect(fieldOf('Домат').value).toBe('45');
+      expect(undoable()).toEqual(['Домат']);
+    });
+
+    it('saves what is written when the reader goes back in the browser', async () => {
+      await openFor();
+      await write('Домат', '45');
+      await harness.navigateByUrl('/notes');
+      expect(wishFor('tomato').request.body).toEqual({ kg: 45 });
+    });
+
+    describe('when a wish is not saved', () => {
+      it('has the old number again and says so, until a reading knows better', async () => {
+        await openFor();
+        await writeAndLeave('Домат', '45');
+        await lose(wishFor('tomato'));
+        expect(fieldOf('Домат').value).toBe('60');
+        expect(wordsOf('Домат')).toBe(NOT_SAVED);
+        await answerAt(1);
+        expect(wordsOf('Домат')).toBe(NOT_SAVED);
+        await readAt(2, { tomato: 45 });
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(wordsOf('Домат')).toBe('');
+      });
+
+      it('does the same while the reader is still in the field after Enter', async () => {
+        await openFor();
+        await write('Домат', '45');
+        await enter('Домат');
+        await lose(wishFor('tomato'));
+        expect(fieldOf('Домат').value).toBe('60');
+        await answerAt(1);
+
+        // The same number once more is a new try.
+        await write('Домат', '45');
+        await enter('Домат');
+        await lose(wishFor('tomato'));
+        await answerAt(2, { tomato: 45 });
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(wordsOf('Домат')).toBe('');
+      });
+
+      it('has the old number also when the reader came into the field before the answer', async () => {
+        await openFor();
+        await writeAndLeave('Домат', '45');
+        fieldOf('Домат').focus();
+        await lose(wishFor('tomato'));
+        expect(fieldOf('Домат').value).toBe('60');
+        await answerAt(1);
+      });
+
+      it('keeps what the reader writes meanwhile, and sends the same number again', async () => {
+        await openFor();
+        await write('Домат', '45');
+        await enter('Домат');
+        await write('Домат', '4');
+        await lose(wishFor('tomato'));
+        await answerAt(1);
+        expect(fieldOf('Домат').value).toBe('4');
+        expect(wordsOf('Домат')).toBe(NOT_SAVED);
+        await writeAndLeave('Домат', '45');
+        expect(wishFor('tomato').request.body).toEqual({ kg: 45 });
+      });
+
+      it('sends nothing when the reader writes the old number over itself', async () => {
+        await openFor();
+        await writeAndLeave('Домат', '45');
+        await lose(wishFor('tomato'));
+        await answerAt(1);
+        await writeAndLeave('Домат', '60');
+        http.expectNone('/api/crops/tomato/wish');
+        expect(wordsOf('Домат')).toBe(NOT_SAVED);
+      });
+
+      it('sends nothing when a text that is no wish is corrected to the old number', async () => {
+        await openFor({ tomato: 2.255 });
+        await writeAndLeave('Домат', '45');
+        await lose(wishFor('tomato'));
+        await answerAt(1, { tomato: 2.255 });
+        await writeAndLeave('Домат', 'много');
+        await writeAndLeave('Домат', '2,26');
+        http.expectNone('/api/crops/tomato/wish');
+        expect(fieldOf('Домат').value).toBe('2,26');
+        expect(wordsOf('Домат')).toBe(NOT_SAVED);
+      });
+
+      it('goes back to the last of three that was saved', async () => {
+        await openFor();
+        for (const text of ['45', '50', '55']) {
+          await writeAndLeave('Домат', text);
+        }
+        await keep('tomato', 2);
+        await lose(wishFor('tomato'));
+        await answerAt(2, { tomato: 45 });
+        expect(fieldOf('Домат').value).toBe('55');
+        expect(wordsOf('Домат')).toBe('');
+        await lose(wishFor('tomato'));
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(wordsOf('Домат')).toBe(NOT_SAVED);
+        expect(undoable()).toEqual(['Домат']);
+        await answerAt(2, { tomato: 45 });
+      });
+    });
+
+    describe('„Върни“', () => {
+      it('gives the old number back, which no older reading covers', async () => {
+        await openWithSaved();
+        undoOf('Домат')!.focus();
+        await pressUndo('Домат');
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(undoable()).toEqual([]);
+        // The button is gone, and the keyboard goes on from its row.
+        expect(document.activeElement).toBe(rowOf('Домат').querySelector('.wish'));
+
+        await giveBack(60);
+        expect(fieldOf('Домат').value).toBe('60');
+        expect(textsOf('.wish > span', rowOf('Домат'))).toEqual(['кг, стига']);
+        expect(undoable()).toEqual([]);
+        await readAt(2, { tomato: 45 });
+        expect(fieldOf('Домат').value).toBe('60');
+        await readAt(3, { tomato: 60 });
+        expect(fieldOf('Домат').value).toBe('60');
+        await readAt(4, { tomato: 70 });
+        expect(fieldOf('Домат').value).toBe('70');
+      });
+
+      it('takes the place of a text that is no wish', async () => {
+        await openWithSaved();
+        await writeAndLeave('Домат', 'много');
+        expect(wordsOf('Домат')).toBe(HOW);
+        await pressUndo('Домат');
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(wordsOf('Домат')).toBe('');
+        await giveBack(60);
+        expect(fieldOf('Домат').value).toBe('60');
+      });
+
+      it('gives the old number back into a field that the reader only came into meanwhile', async () => {
+        await openWithSaved();
+        await pressUndo('Домат');
+        fieldOf('Домат').focus();
+        await pass(0);
+        expect(fieldOf('Домат').value).toBe('45');
+        await giveBack(60);
+        expect(fieldOf('Домат').value).toBe('60');
+        expect(textsOf('.wish > span', rowOf('Домат'))).toEqual(['кг, стига']);
+      });
+
+      it('leaves what the reader writes meanwhile', async () => {
+        await openWithSaved();
+        await pressUndo('Домат');
+        await write('Домат', '5');
+        await giveBack(60);
+        expect(fieldOf('Домат').value).toBe('5');
+        await writeAndLeave('Домат', '50');
+        expect(wishFor('tomato').request.body).toEqual({ kg: 50 });
+      });
+
+      it('leaves a number that the reader has confirmed meanwhile', async () => {
+        await openWithSaved();
+        await pressUndo('Домат');
+        await write('Домат', '50');
+        await enter('Домат');
+        await giveBack(60);
+        expect(fieldOf('Домат').value).toBe('50');
+        await keep('tomato', 4);
+        expect(fieldOf('Домат').value).toBe('50');
+        await leave('Домат');
+        expect(fieldOf('Домат').value).toBe('50');
+      });
+
+      it('keeps the saved number when it failed after a reading of the old one', async () => {
+        await openWithSaved();
+        await pressUndo('Домат');
+        const request = undoRequest(2);
+        await readAt(3, { tomato: 60 });
+        await lose(request);
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(textsOf('.wish > span', rowOf('Домат'))).toEqual(['кг, с 11 кг повече']);
+        expect(wordsOf('Домат')).toBe(NOT_UNDONE);
+        expect(undoable()).toEqual(['Домат']);
+        await pressUndo('Домат');
+        await giveBack(60);
+        expect(fieldOf('Домат').value).toBe('60');
+      });
+
+      it('empties the field of a crop that had no wish', async () => {
+        await openFor();
+        await writeAndLeave('Лук', '5');
+        await keep('onion', 2);
+        await pressUndo('Лук');
+        await giveBack(null);
+        expect(fieldOf('Лук').value).toBe('');
+      });
+
+      it('comes back when it failed, and tries the same change again', async () => {
+        await openWithSaved();
+        await pressUndo('Домат');
+        await lose(undoRequest(2));
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(wordsOf('Домат')).toBe(NOT_UNDONE);
+        expect(undoable()).toEqual(['Домат']);
+
+        await pressUndo('Домат');
+        await giveBack(60);
+        expect(fieldOf('Домат').value).toBe('60');
+        expect(wordsOf('Домат')).toBe('');
+      });
+
+      it('is gone when it is refused, and the row shows why', async () => {
+        const text = 'Тази промяна вече е върната.';
+        await openWithSaved();
+        await pressUndo('Домат');
+        undoRequest(2).flush({ error: 'already_undone', text }, { status: 409, statusText: 'No' });
+        await pass(0);
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(wordsOf('Домат')).toBe(text);
+        expect(undoable()).toEqual([]);
+      });
+
+      it('says that it failed also when another crop was changed meanwhile', async () => {
+        await openWithSaved();
+        await pressUndo('Домат');
+        await writeAndLeave('Маруля', '20');
+        await lose(undoRequest(2));
+        expect(fieldOf('Домат').value).toBe('45');
+        expect(wordsOf('Домат')).toBe(NOT_UNDONE);
+        expect(undoable()).toEqual([]);
+        await keep('lettuce', 3);
+        expect(wordsOf('Домат')).toBe(NOT_UNDONE);
+        expect(wordsOf('Маруля')).toBe('');
+        expect(undoable()).toEqual(['Маруля']);
+      });
+
+      it('has no words of a refusal beside the next number once that is saved', async () => {
+        const text = 'Тази промяна вече е върната.';
+        await openWithSaved();
+        await pressUndo('Домат');
+        await writeAndLeave('Домат', '50');
+        undoRequest(2).flush({ error: 'already_undone', text }, { status: 409, statusText: 'No' });
+        await pass(0);
+        expect(fieldOf('Домат').value).toBe('50');
+        expect(wordsOf('Домат')).toBe(text);
+        await keep('tomato', 3);
+        expect(fieldOf('Домат').value).toBe('50');
+        expect(wordsOf('Домат')).toBe('');
+        expect(undoable()).toEqual(['Домат']);
+      });
+    });
+
+    describe('a reading', () => {
+      it('from before the saved wish leaves it, and a later one does not', async () => {
+        await openWithSaved();
+        await readAt(1, { tomato: 60 });
+        expect(fieldOf('Домат').value).toBe('45');
+        await readAt(3, { tomato: 50 });
+        expect(fieldOf('Домат').value).toBe('50');
+      });
+
+      it('leaves what the reader is writing', async () => {
+        await openFor();
+        await write('Домат', '4');
+        await readAt(2, { tomato: 50, cucumber: 20 });
+        expect(fieldOf('Домат').value).toBe('4');
+        expect(fieldOf('Краставица').value).toBe('20');
+        await writeAndLeave('Домат', '45');
+        expect(wishFor('tomato').request.body).toEqual({ kg: 45 });
+      });
+
+      it('shows at once in a field that has only the focus, and leaving it sends nothing', async () => {
+        await openFor({ tomato: 45 });
+        fieldOf('Домат').focus();
+        await readAt(2, { tomato: 50 });
+        expect(fieldOf('Домат').value).toBe('50');
+        await leave('Домат');
+        expect(fieldOf('Домат').value).toBe('50');
+        http.expectNone('/api/crops/tomato/wish');
+      });
+
+      it('shows in a field whose number the reader has confirmed and not written in since', async () => {
+        await openFor();
+        await write('Домат', '45');
+        await enter('Домат');
+        await keep('tomato', 2);
+        await readAt(3, { tomato: 50 });
+        expect(fieldOf('Домат').value).toBe('50');
+        await leave('Домат');
+        http.expectNone('/api/crops/tomato/wish');
+      });
+
+      it('of another number lets the one of before it be written again', async () => {
+        await openFor({ tomato: 45 });
+        await write('Домат', '4');
+        await readAt(2, { tomato: 50 });
+        await writeAndLeave('Домат', '45');
+        expect(wishFor('tomato').request.body).toEqual({ kg: 45 });
+        expect(fieldOf('Домат').value).toBe('45');
+      });
+
+      it('of the number that the reader is writing leaves nothing to send', async () => {
+        await openFor();
+        await write('Домат', '50.0');
+        await readAt(2, { tomato: 50 });
+        expect(fieldOf('Домат').value).toBe('50.0');
+        await leave('Домат');
+        http.expectNone('/api/crops/tomato/wish');
+        expect(fieldOf('Домат').value).toBe('50');
+      });
+
+      describe('while a text that is no wish stands in the field', () => {
+        const openWithWrong = async (): Promise<void> => {
+          await openFor();
+          await writeAndLeave('Домат', 'много');
+          await readAt(2, { tomato: 50 });
+        };
+
+        it('leaves the text and its words, also when the reader only comes back and goes', async () => {
+          await openWithWrong();
+          fieldOf('Домат').focus();
+          await pass(0);
+          expect(fieldOf('Домат').value).toBe('много');
+          expect(wordsOf('Домат')).toBe(HOW);
+          await leave('Домат');
+          expect(fieldOf('Домат').value).toBe('много');
+          expect(wordsOf('Домат')).toBe(HOW);
+        });
+
+        it.each<[string, (name: string) => Promise<void>]>([
+          ['leaving the field', leave],
+          ['Enter', enter],
+        ])('lets the number of before be written again with %s', async (_, end) => {
+          await openWithWrong();
+          await write('Домат', '60');
+          await end('Домат');
+          const request = wishFor('tomato');
+          expect(request.request.body).toEqual({ kg: 60 });
+          expect(fieldOf('Домат').value).toBe('60');
+          expect(wordsOf('Домат')).toBe('');
+          request.flush({ number: 3 });
+        });
+
+        it('sends nothing when the reader corrects it to the number of the garden', async () => {
+          await openWithWrong();
+          await writeAndLeave('Домат', '50');
+          expect(fieldOf('Домат').value).toBe('50');
+          expect(wordsOf('Домат')).toBe('');
+        });
+
+        it('lets the number of before be written also when the reader never left the field', async () => {
+          await openFor();
+          await write('Домат', 'много');
+          await enter('Домат');
+          await readAt(2, { tomato: 50 });
+          expect(fieldOf('Домат').value).toBe('много');
+          await write('Домат', '60');
+          await enter('Домат');
+          expect(wishFor('tomato').request.body).toEqual({ kg: 60 });
+        });
+      });
+
+      it('of a visitor who is no owner any more takes the field and „Върни“ away', async () => {
+        await openWithSaved();
+        await readAt(2, { tomato: 45 }, false);
+        expect(page.querySelectorAll('.crop input')).toHaveLength(0);
+        expect(textsOf('.lines button')).toEqual([]);
+        expect(linesOf('Домат')[1]).toBe('искаме 45 кг, с 11 кг повече');
+      });
+
+      it('of a visitor who is no owner any more forgets what was being written', async () => {
+        await openFor();
+        await write('Домат', '4');
+        await readAt(2, {}, false);
+        await readAt(3, { tomato: 50 });
+        expect(fieldOf('Домат').value).toBe('50');
+      });
+
+      it('of a visitor who is no owner any more leaves nothing to send on the way out', async () => {
+        await openFor();
+        await write('Домат', '4');
+        await readAt(2, {}, false);
+        await harness.navigateByUrl('/notes');
+        http.expectNone('/api/crops/tomato/wish');
+      });
+
+      describe('of a visitor who is no owner any more shows the wish of the garden', () => {
+        const ofGarden = [
+          '17 корена, около 56 кг',
+          'искаме 60 кг, стига',
+          'на седмица, докато се бере: около 3,2 кг, искаме 3,4 кг',
+        ];
+
+        it('while a wish waits for its answer, and after it is refused', async () => {
+          await openFor();
+          await writeAndLeave('Домат', '45');
+          const request = wishFor('tomato');
+          await readAt(1, {}, false);
+          expect(page.querySelectorAll('.crop input')).toHaveLength(0);
+          expect(linesOf('Домат')).toEqual(ofGarden);
+
+          request.flush({ error: 'forbidden' }, { status: 403, statusText: 'No' });
+          await answerAt(1, {}, false);
+          expect(linesOf('Домат')).toEqual(ofGarden);
+        });
+
+        it('while a wish for nothing waits for its answer', async () => {
+          await openFor();
+          await writeAndLeave('Домат', '');
+          const request = wishFor('tomato');
+          await readAt(1, {}, false);
+          expect(linesOf('Домат')).toEqual(ofGarden);
+          request.flush({ number: 2 });
+        });
+
+        it('while an undo waits for its answer, and after it failed', async () => {
+          await openWithSaved();
+          await pressUndo('Домат');
+          const request = undoRequest(2);
+          await readAt(3, { tomato: 60 }, false);
+          expect(linesOf('Домат')).toEqual(ofGarden);
+          await lose(request);
+          expect(linesOf('Домат')).toEqual(ofGarden);
+        });
+      });
+    });
+  });
+
+  it('has no field and no „Върни“ for a visitor who is no owner', async () => {
+    await openEmpty('/crops');
+    http
+      .expectOne('/api/garden')
+      .flush({ garden, version: 1, visitor: { name: 'Гост', owner: false } });
+    await pass(0);
+    expect(page.querySelectorAll('.crop input')).toHaveLength(0);
+    expect(textsOf('.lines button')).toEqual([]);
+    expect(linesOf('Домат')[1]).toBe('искаме 60 кг, стига');
   });
 
   it('stands third among the pages, and every way keeps the day and the bed', async () => {
