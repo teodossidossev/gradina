@@ -733,6 +733,271 @@ describe('CropsPage', () => {
       });
     });
 
+    describe('at a planting', () => {
+      const NO_PLACE = 'Тук няма място за още един корен.';
+      const EARLY = 'Ранна зора, Оранжерия запад';
+      const LATE = 'Есенна жарава, Оранжерия запад';
+      const MIDDLE = 'Есенна жарава, Кръгла леха запад';
+      const without = (id: string): Garden => ({
+        ...garden,
+        plantings: garden.plantings.filter((one) => one.id !== id),
+      });
+      const nineEarly = withPlanting('early-tomatoes', {
+        count: 9,
+        yieldKg: 27,
+        seedlings: { sow: '2027-02-10', count: 13 },
+      });
+
+      const answerWith = async (version: number, body: Garden, owner = true): Promise<void> => {
+        const visitor = { name: 'Стопанин', owner };
+        http.expectOne('/api/garden').flush({ garden: body, version, visitor });
+        await pass(0);
+      };
+      const readWith = async (version: number, body: Garden, owner?: boolean): Promise<void> => {
+        line.dispatchEvent(new Event('change'));
+        await answerWith(version, body, owner);
+      };
+      const openTomato = async (body = garden): Promise<void> => {
+        await openEmpty('/crops');
+        await answerWith(1, body);
+        await press('Домат');
+      };
+
+      const plantingOf = (name: string): Element | undefined =>
+        [...page.querySelectorAll('.planting')].find((one) => textsOf('h3', one)[0] === name);
+      const buttonsOf = (name: string): HTMLButtonElement[] => [
+        ...plantingOf(name)!.querySelectorAll<HTMLButtonElement>('button'),
+      ];
+      // The line of the roots, with its buttons, and the words below it.
+      const rootsOf = (name: string): string => textsOf('.roots', plantingOf(name)).join();
+      const wordsAt = (name: string): string => textsOf('.words', plantingOf(name)).join();
+      const pressAt = async (name: string, words: string): Promise<void> => {
+        const button = buttonsOf(name).find((one) => plain(one) === words)!;
+        button.focus();
+        button.click();
+        await pass(0);
+      };
+      const rootsFor = (planting: string) =>
+        http.expectOne({ method: 'PUT', url: `/api/plantings/${planting}/count` });
+      const removalOf = (planting: string) =>
+        http.expectOne({ method: 'DELETE', url: `/api/plantings/${planting}` });
+      const flush = async (request: TestRequest, body: object): Promise<void> => {
+        request.flush(body);
+        await pass(0);
+      };
+      const refuse = async (request: TestRequest): Promise<void> => {
+        const body = { error: 'no_place', text: NO_PLACE, later: [] };
+        request.flush(body, { status: 409, statusText: 'No' });
+        await pass(0);
+      };
+
+      it('has buttons around the roots, named with the planting', async () => {
+        await openTomato();
+        expect(rootsOf(EARLY)).toBe('− 10 + корена, около 30 кг');
+        expect(rootsOf(MIDDLE)).toBe('Махни 1 + корен, около 3,5 кг');
+        const names = (name: string) =>
+          buttonsOf(name).map((one) => one.getAttribute('aria-label'));
+        expect(names(EARLY)).toEqual([
+          `Един корен по-малко, ${EARLY}`,
+          `Един корен повече, ${EARLY}`,
+        ]);
+        expect(names(MIDDLE)).toEqual([`Махни ${MIDDLE}`, `Един корен повече, ${MIDDLE}`]);
+        expect(plantingOf(EARLY)!.querySelector('.words')?.getAttribute('aria-live')).toBe(
+          'polite',
+        );
+      });
+
+      it('shows one root less at once, the rest with the next reading, and takes it back', async () => {
+        await openTomato();
+        await pressAt(EARLY, '−');
+        const request = rootsFor('early-tomatoes');
+        expect(request.request.body).toEqual({ count: 9 });
+        expect(rootsOf(EARLY)).toBe('− 9 + корена, около 30 кг');
+        expect(document.activeElement).toBe(buttonsOf(EARLY)[0]);
+        await flush(request, { number: 2 });
+        expect(linesOf('Домат')[0]).toBe('17 корена, около 56 кг');
+
+        await readWith(2, nineEarly);
+        expect(rootsOf(EARLY)).toBe('− 9 + корена, около 27 кг Върни');
+        expect(document.activeElement).toBe(buttonsOf(EARLY)[0]);
+        expect(linesOf('Домат')[0]).toBe('16 корена, около 53 кг');
+        expect(textsOf('.wish > span', rowOf('Домат'))).toEqual(['кг, с 7,0 кг по-малко']);
+        expect(undoable()).toEqual([]);
+
+        await pressAt(EARLY, 'Върни');
+        // The button is gone, and the keyboard goes on from its line.
+        expect(document.activeElement).toBe(plantingOf(EARLY)!.querySelector('.roots'));
+        expect(rootsOf(EARLY)).toBe('− 9 + корена, около 27 кг');
+        const back = undoRequest(2);
+        expect(back.request.body).toEqual({ planting: 'early-tomatoes' });
+        await flush(back, { number: 3, count: 10 });
+        expect(rootsOf(EARLY)).toBe('− 10 + корена, около 27 кг');
+        await readWith(3, garden);
+        expect(rootsOf(EARLY)).toBe('− 10 + корена, около 30 кг');
+        expect(linesOf('Домат')[0]).toBe('17 корена, около 56 кг');
+      });
+
+      it('counts each of three quick presses from the number before it', async () => {
+        await openTomato();
+        const [less] = buttonsOf(EARLY);
+        for (let presses = 0; presses < 3; presses++) {
+          less!.click();
+        }
+        await pass(0);
+        expect(rootsOf(EARLY)).toBe('− 7 + корена, около 30 кг');
+        for (const [count, number] of [
+          [9, 2],
+          [8, 3],
+          [7, 4],
+        ] as const) {
+          const request = rootsFor('early-tomatoes');
+          expect(request.request.body).toEqual({ count });
+          await flush(request, { number });
+        }
+        await pressAt(EARLY, 'Върни');
+        await flush(undoRequest(4), { number: 5, count: 8 });
+        expect(rootsOf(EARLY)).toBe('− 8 + корена, около 30 кг');
+      });
+
+      it('has the old number again and says so when there is no place', async () => {
+        await openTomato();
+        await pressAt(EARLY, '+');
+        const request = rootsFor('early-tomatoes');
+        expect(request.request.body).toEqual({ count: 11 });
+        expect(rootsOf(EARLY)).toBe('− 11 + корена, около 30 кг');
+        await refuse(request);
+        expect(rootsOf(EARLY)).toBe('− 10 + корена, около 30 кг');
+        expect(wordsAt(EARLY)).toBe(NO_PLACE);
+        expect(wordsAt(LATE)).toBe('');
+        expect(textsOf('.lines .words', rowOf('Домат'))).toEqual(['']);
+        expect(document.activeElement).toBe(buttonsOf(EARLY)[1]);
+        await answerWith(1, garden);
+        expect(wordsAt(EARLY)).toBe(NO_PLACE);
+
+        await pressAt(EARLY, '−');
+        expect(wordsAt(EARLY)).toBe('');
+        await lose(rootsFor('early-tomatoes'));
+        expect(rootsOf(EARLY)).toBe('− 10 + корена, около 30 кг');
+        expect(wordsAt(EARLY)).toBe(NOT_SAVED);
+        await answerWith(1, garden);
+      });
+
+      it('says that there is no place above the most roots that a planting may have', async () => {
+        const most = withPlanting('early-tomatoes', { count: 10_000, yieldKg: 5000 });
+        await openTomato(most);
+        const before = rootsOf(EARLY);
+        await pressAt(EARLY, '+');
+        const request = rootsFor('early-tomatoes');
+        expect(request.request.body).toEqual({ count: 10_001 });
+        const body = { error: 'bad_request', text: NO_PLACE };
+        request.flush(body, { status: 400, statusText: 'No' });
+        await pass(0);
+        expect(rootsOf(EARLY)).toBe(before);
+        expect(wordsAt(EARLY)).toBe(NO_PLACE);
+        await answerWith(1, most);
+        expect(wordsAt(EARLY)).toBe(NO_PLACE);
+      });
+
+      it('has „Махни“ in the place of „−“ at the last root, and keeps the keyboard on it', async () => {
+        await openTomato(withPlanting('early-tomatoes', { count: 2, yieldKg: null }));
+        await pressAt(EARLY, '−');
+        expect(rootsOf(EARLY)).toBe('Махни 1 + корен, добивът не е известен');
+        expect(document.activeElement).toBe(buttonsOf(EARLY)[0]);
+        await flush(rootsFor('early-tomatoes'), { number: 2 });
+        await pressAt(EARLY, '+');
+        expect(rootsOf(EARLY)).toBe('− 2 + корена, добивът не е известен');
+        expect(rootsFor('early-tomatoes').request.body).toEqual({ count: 2 });
+      });
+
+      it('takes a planting away at once, and „Върни“ at the crop brings it back', async () => {
+        await openTomato();
+        await pressAt(MIDDLE, 'Махни');
+        // It stays without its buttons until the garden is read again.
+        expect(rootsOf(MIDDLE)).toBe('1 корен, около 3,5 кг');
+        expect(buttonsOf(MIDDLE)).toEqual([]);
+        expect(document.activeElement).toBe(rowOf('Домат').querySelector('.wish'));
+        await flush(removalOf('middle-tomato'), { number: 2 });
+        expect(buttonsOf(MIDDLE)).toEqual([]);
+        expect(undoable()).toEqual(['Домат']);
+
+        await readWith(2, without('middle-tomato'));
+        expect(plantingOf(MIDDLE)).toBeUndefined();
+        expect(linesOf('Домат')[0]).toBe('16 корена, около 53 кг');
+        expect(document.activeElement).toBe(rowOf('Домат').querySelector('.wish'));
+
+        await pressUndo('Домат');
+        const back = undoRequest(2);
+        expect(back.request.body).toEqual({ crop: 'tomato' });
+        await flush(back, { number: 3, wishKg: 60 });
+        await readWith(3, garden);
+        expect(rootsOf(MIDDLE)).toBe('Махни 1 + корен, около 3,5 кг');
+        expect(fieldOf('Домат').value).toBe('60');
+        expect(undoable()).toEqual([]);
+      });
+
+      it('keeps its last number while it is taken away right after quick presses', async () => {
+        await openTomato(withPlanting('early-tomatoes', { count: 3, yieldKg: 9 }));
+        await pressAt(EARLY, '−');
+        await pressAt(EARLY, '−');
+        await pressAt(EARLY, 'Махни');
+        const left = '1 корен, около 9,0 кг';
+        expect(rootsOf(EARLY)).toBe(left);
+        expect(buttonsOf(EARLY)).toEqual([]);
+        await flush(rootsFor('early-tomatoes'), { number: 2 });
+        await flush(rootsFor('early-tomatoes'), { number: 3 });
+        expect(rootsOf(EARLY)).toBe(left);
+        // The harvest is of the newest reading, and the number is not.
+        await readWith(2, withPlanting('early-tomatoes', { count: 2, yieldKg: 6 }));
+        expect(rootsOf(EARLY)).toBe('1 корен, около 6,0 кг');
+        await flush(removalOf('early-tomatoes'), { number: 4 });
+        expect(rootsOf(EARLY)).toBe('1 корен, около 6,0 кг');
+
+        await pressUndo('Домат');
+        expect(rootsOf(EARLY)).toBe('1 корен, около 6,0 кг');
+        await flush(undoRequest(4), { number: 5, wishKg: 60 });
+        expect(rootsOf(EARLY)).toBe('1 корен, около 6,0 кг');
+        await readWith(5, withPlanting('early-tomatoes', { count: 1, yieldKg: 3 }));
+        expect(rootsOf(EARLY)).toBe('Махни 1 + корен, около 3,0 кг');
+      });
+
+      it('has „Върни“ at a crop that has no planting left', async () => {
+        const lastRoot = withPlanting('cucumbers', { count: 1, yieldKg: 5 });
+        await openEmpty('/crops');
+        await answerWith(1, lastRoot);
+        await press('Краставица');
+        await pressAt('Зелена лоза, Оранжерия изток', 'Махни');
+        await flush(removalOf('cucumbers'), { number: 2 });
+        await readWith(2, without('cucumbers'));
+        expect(linesOf('Краставица')[0]).toBe('нищо за 2027');
+        expect(undoable()).toEqual(['Краставица']);
+        await pressUndo('Краставица');
+        await flush(undoRequest(2), { number: 3, wishKg: 12 });
+        await readWith(3, lastRoot);
+        expect(plantingsOf('Краставица')).toHaveLength(1);
+      });
+
+      it('has its buttons again and says so when it was not taken away', async () => {
+        await openTomato();
+        await pressAt(MIDDLE, 'Махни');
+        await lose(removalOf('middle-tomato'));
+        expect(rootsOf(MIDDLE)).toBe('Махни 1 + корен, около 3,5 кг');
+        expect(wordsAt(MIDDLE)).toBe(NOT_SAVED);
+        expect(textsOf('.lines .words', rowOf('Домат'))).toEqual(['']);
+        expect(undoable()).toEqual([]);
+        await answerWith(1, garden);
+      });
+
+      it('has no buttons and the roots of the garden once the visitor is no owner any more', async () => {
+        await openTomato();
+        await pressAt(EARLY, '−');
+        const request = rootsFor('early-tomatoes');
+        await readWith(1, garden, false);
+        expect(page.querySelectorAll('.planting button, .planting .words')).toHaveLength(0);
+        expect(rootsOf(EARLY)).toBe('10 корена, около 30 кг');
+        request.flush({ number: 2 });
+      });
+    });
+
     describe('a reading', () => {
       it('from before the saved wish leaves it, and a later one does not', async () => {
         await openWithSaved();
@@ -918,6 +1183,9 @@ describe('CropsPage', () => {
     expect(page.querySelectorAll('.crop input')).toHaveLength(0);
     expect(textsOf('.lines button')).toEqual([]);
     expect(linesOf('Домат')[1]).toBe('искаме 60 кг, стига');
+    await press('Домат');
+    expect(textsOf('.planting .roots')[0]).toBe('10 корена, около 30 кг');
+    expect(page.querySelectorAll('.planting button')).toHaveLength(0);
   });
 
   it('stands third among the pages, and every way keeps the day and the bed', async () => {

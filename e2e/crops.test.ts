@@ -23,6 +23,20 @@ const wishOf = (page: Page, crop: string): Locator =>
 const sidewaysOf = (page: Page): Promise<number> =>
   page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
+// How wide and how high the part is in which a finger hits it, through its middle.
+const sizeOf = (one: Locator): Promise<{ across: number; down: number }> =>
+  one.evaluate((element) => {
+    element.scrollIntoView({ block: 'center' });
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const [x, y] = [left + width / 2, top + height / 2];
+    const reach = (right: number, down: number): number => {
+      let far = 0;
+      while (document.elementFromPoint(x + right * far, y + down * far) === element) far += 0.5;
+      return far - 0.5;
+    };
+    return { across: reach(-1, 0) + reach(1, 0), down: reach(0, -1) + reach(0, 1) };
+  });
+
 test('the way from the map keeps the day and the bed, and the keyboard opens a crop', async ({
   page,
 }) => {
@@ -97,25 +111,130 @@ test.describe('on the server', () => {
   });
 });
 
+test.describe('the roots on the server', () => {
+  // No other test reads the peppers there, and they are left as they were found.
+  const giveBack = async (request: APIRequestContext): Promise<void> => {
+    const answer = await request.put('/api/plantings/peppers/count', { data: { count: 12 } });
+    expect(answer.ok()).toBe(true);
+  };
+  test.beforeEach(({ request }) => giveBack(request));
+  test.afterEach(({ request }) => giveBack(request));
+
+  test('one root less comes to the map and to the calendar, and is taken back', async ({
+    context,
+    request,
+  }) => {
+    const peppers = async (): Promise<unknown> => {
+      const body = (await (await request.get('/api/garden')).json()) as { garden: Garden };
+      return body.garden.plantings.find(({ id }) => id === 'peppers');
+    };
+    const before = await peppers();
+    const open = async (address: string): Promise<Page> => {
+      const page = await context.newPage();
+      await page.clock.setFixedTime(new Date('2027-02-18T12:00:00'));
+      await page.goto(address);
+      return page;
+    };
+    const page = await open('/crops?day=2027-06-28');
+    const other = await open('/?day=2027-02-20&bed=greenhouse-east');
+    const inCard = other
+      .getByRole('region', { name: 'Оранжерия изток' })
+      .getByRole('listitem')
+      .filter({ hasText: 'Пипер Сладък рог' });
+    await expect(inCard).toContainText(/12\sбр\., около 14\sкг/);
+
+    await page.bringToFront();
+    await page.getByRole('button', { name: 'Пипер' }).click();
+    const planting = 'Сладък рог, Оранжерия изток';
+    const less = page.getByRole('button', { name: `Един корен по-малко, ${planting}` });
+    await less.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('корена, около 13 кг', { exact: true })).toBeVisible();
+    await expect(less).toBeFocused();
+
+    await expect(inCard).toContainText(/11\sбр\., около 13\sкг/);
+    await other.getByRole('link', { name: 'Календар' }).click();
+    const sowing = other.getByRole('checkbox', { name: /^Засей разсад Пипер Сладък рог/ });
+    await expect(sowing).toHaveAccessibleName(/^Засей разсад Пипер Сладък рог, 15\sбр\.$/);
+
+    await page.bringToFront();
+    // „+“ stands between them.
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Върни' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('корена, около 14 кг', { exact: true })).toBeVisible();
+    await expect(sowing).toHaveAccessibleName(/, 16\sбр\.$/);
+    expect(await peppers()).toEqual(before);
+  });
+});
+
+for (const width of [390, 360]) {
+  test(`at ${width} px a finger hits the buttons of a planting, and nothing scrolls sideways`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true });
+    const page = await context.newPage();
+    const expectFinger = async (one: Locator): Promise<void> => {
+      const { across, down } = await sizeOf(one);
+      expect(across).toBeGreaterThanOrEqual(43.5);
+      expect(down).toBeGreaterThanOrEqual(43.5);
+    };
+
+    for (const [body, name] of [
+      [garden, 'Домат'],
+      [wide, longName],
+    ] as const) {
+      await serve(page, body, true);
+      let number = 1;
+      await page.route('**/api/plantings/*/count', (route) => {
+        const { count } = route.request().postDataJSON() as { count: number };
+        const refusal = { error: 'no_place', text: 'Тук няма място за още един корен.', later: [] };
+        return count > 10
+          ? route.fulfill({ status: 409, json: refusal })
+          : route.fulfill({ json: { number: ++number } });
+      });
+      await page.route('**/api/plantings/middle-tomato', (route) =>
+        route.fulfill({ json: { number: ++number } }),
+      );
+      await page.goto('/crops?day=2027-06-28');
+      const heading = page.getByRole('heading', { level: 2, name });
+      const tomato = page.locator('.crop').filter({ has: heading });
+      await heading.getByRole('button').tap();
+      const plantings = tomato.locator('.planting');
+      await expect(plantings).toHaveCount(3);
+      await page.evaluate(() => document.fonts.ready);
+      expect(await sidewaysOf(page)).toBe(0);
+
+      const early = plantings.first().getByRole('button');
+      await early.nth(1).tap();
+      await expect(plantings.first()).toContainText('Тук няма място за още един корен.');
+      await early.first().tap();
+      await expect(early).toHaveCount(3);
+      const middle = plantings.last().getByRole('button');
+      await expect(middle.first()).toHaveText('Махни');
+      for (const button of [...(await early.all()), ...(await middle.all())]) {
+        await expectFinger(button);
+      }
+      expect(await sidewaysOf(page)).toBe(0);
+
+      await middle.first().tap();
+      await expect(middle).toHaveCount(0);
+      await expectFinger(tomato.locator('.wish').getByRole('button', { name: 'Върни' }));
+      // The keyboard would go on from the row of the crop.
+      await expect(tomato.locator('.wish')).toBeFocused();
+      expect(await sidewaysOf(page)).toBe(0);
+    }
+    await context.close();
+  });
+}
+
 for (const width of [390, 360]) {
   test(`at ${width} px a finger hits the field of a wish and „Върни“, and nothing scrolls sideways`, async ({
     browser,
   }) => {
     const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true });
     const page = await context.newPage();
-    // How high the part is in which a finger hits it, through its middle.
-    const heightOf = (one: Locator): Promise<number> =>
-      one.evaluate((element) => {
-        element.scrollIntoView({ block: 'center' });
-        const { left, top, width, height } = element.getBoundingClientRect();
-        const middle = top + height / 2;
-        const isHit = (y: number): boolean =>
-          document.elementFromPoint(left + width / 2, y) === element;
-        let [up, down] = [0, 0];
-        while (isHit(middle - up - 0.5)) up += 0.5;
-        while (isHit(middle + down + 0.5)) down += 0.5;
-        return up + down;
-      });
 
     for (const [body, name] of [
       [garden, 'Домат'],
@@ -133,8 +252,8 @@ for (const width of [390, 360]) {
       const undo = page.getByRole('button', { name: 'Върни' });
       await expect(undo).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
-      expect(await heightOf(field)).toBeGreaterThanOrEqual(43.5);
-      expect(await heightOf(undo)).toBeGreaterThanOrEqual(43.5);
+      expect((await sizeOf(field)).down).toBeGreaterThanOrEqual(43.5);
+      expect((await sizeOf(undo)).down).toBeGreaterThanOrEqual(43.5);
       // The whole number is seen.
       expect(await field.evaluate((one) => one.scrollWidth - one.clientWidth)).toBe(0);
       expect(await sidewaysOf(page)).toBe(0);
