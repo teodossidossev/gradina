@@ -118,6 +118,7 @@ test('a client of either protocol finds the nine tools and the instructions', as
     const reading = tools.find(({ name }) => name === 'read_garden')?.description ?? '';
     assert.match(reading, /chore/);
     assert.match(reading, /wishKg/);
+    assert.match(reading, /coverBelowC/);
     assert.match(reading, /read_journal/);
     const instructions = one.getInstructions() ?? '';
     assert.match(
@@ -167,6 +168,7 @@ interface Ground {
     id: string;
     name: string;
     wishKg: number | null;
+    coverBelowC: number | null;
     varieties: { id: string; name: string }[];
   }[];
   years: Record<string, number>;
@@ -184,6 +186,7 @@ test('the ground is read with its beds, its crops and the number of plantings, b
     id: 'tomato',
     name: 'Домат',
     wishKg: 60,
+    coverBelowC: 5,
     varieties: [
       { id: 'tomato-dawn', name: 'Ранна зора' },
       { id: 'tomato-ember', name: 'Есенна жарава' },
@@ -193,8 +196,10 @@ test('the ground is read with its beds, its crops and the number of plantings, b
     id: 'pepper',
     name: 'Пипер',
     wishKg: null,
+    coverBelowC: 5,
     varieties: [{ id: 'pepper-horn', name: 'Сладък рог' }],
   });
+  assert.equal(crops.find(({ id }) => id === 'lettuce')?.coverBelowC, null);
   assert.deepEqual(years, { '2027': 16 });
   const length = SAMPLE.notes[0]?.text.length;
   assert.deepEqual(notes, [{ id: 'plan-2027', title: 'План 2027', year: 2027, length }]);
@@ -227,6 +232,20 @@ test('a wish outside its limits is refused at its field and changes nothing', as
     assert.match(refusal.errors[0]?.text ?? '', /^wishKg: /);
   }
   assert.deepEqual(store.read(), { garden: SAMPLE, version: 1, ticks: [] });
+});
+
+test('the degrees below which a crop is covered are written, read and taken away by an undo', async () => {
+  const read = async () =>
+    (await ask<Ground>('read_garden')).crops.find(({ id }) => id === 'lettuce')?.coverBelowC;
+  const { number } = await ask<{ number: number }>('change_garden', {
+    summary: 'Марулите се покриват под 1,5 градуса.',
+    operations: [{ do: 'change', list: 'crops', id: 'lettuce', fields: { coverBelowC: 1.5 } }],
+  });
+  assert.equal(await read(), 1.5);
+  await ask('undo_change', { number });
+  assert.equal(await read(), null);
+  // The field itself is gone too, not only its number.
+  assert.deepEqual(store.read().garden, SAMPLE);
 });
 
 test('a note is written, named with the length of its Markdown and read whole', async () => {
