@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nightlyCopies } from './copies.ts';
 import { siteServer } from './http.ts';
@@ -22,7 +23,8 @@ const { port, data, hosts, owners, assistant, commit } = settings;
 const copies = nightlyCopies({ data, folder: settings.copies, now: () => new Date() });
 const health = () => ({ commit, copy: copies.newest() });
 const chat = { folder: data, assistant };
-const server = siteServer({ web, store, hosts, owners, health, chat });
+const photos = join(data, 'photos');
+const server = siteServer({ web, store, hosts, owners, health, chat, photos });
 
 // Only this machine reaches the port. Everybody else comes through `tailscale serve`.
 server.listen(port, '127.0.0.1', () => {

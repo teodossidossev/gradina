@@ -15,8 +15,9 @@ import { withRoots } from '../shared/roots.ts';
 import type { Tick } from '../shared/works.ts';
 import { gardenChat, type ChatOptions, type ChatRefusal, type GardenChat } from './chat.ts';
 import type { CopyTry } from './copies.ts';
+import { isJpeg, keepPhoto, MAX_PHOTO_BYTES, readPhoto } from './photos.ts';
 import { StoreError, type Actor, type Change, type ChangeResult, type Store } from './store.ts';
-import { mayChange, mayTick, mayUntick, type Visitor } from './visitor.ts';
+import { isOwnOrigin, mayChange, mayTick, mayUntick, type Visitor } from './visitor.ts';
 
 export interface Health {
   // The commit of the installed release, or null when the site runs from a checkout.
@@ -31,6 +32,9 @@ export interface ApiOptions {
   health?: () => Health;
   // Without it the site has no chat, and `/api/chat` is an address that is not known.
   chat?: ChatOptions;
+  // The folder of the photos, which the first photo makes. Without it the addresses of the photos are
+  // not known.
+  photos?: string;
 }
 
 export interface GardenApi {
@@ -71,7 +75,7 @@ const chatBody = z.strictObject({ question: z.string() });
 
 const CHAT_REFUSALS: Record<ChatRefusal, number> = { closing: 503, no_garden: 404, busy: 409 };
 
-export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): GardenApi {
+export function gardenApi({ store, health, chat: chatOptions, photos }: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
   const chat = chatOptions && gardenChat(store, chatOptions);
 
@@ -89,6 +93,7 @@ export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): Gar
     const roots = /^\/api\/plantings\/([^/]+)\/count$/.exec(pathname);
     const planting = /^\/api\/plantings\/([^/]+)$/.exec(pathname);
     const entry = /^\/api\/journal\/([^/]+)$/.exec(pathname);
+    const photo = /^\/api\/photos\/([^/]+)$/.exec(pathname);
     if (method === 'POST' && undo !== null) {
       await answerUndo(request, response, visitor, String(undo[1]));
     } else if (method === 'PUT' && wish !== null) {
@@ -124,6 +129,10 @@ export function gardenApi({ store, health, chat: chatOptions }: ApiOptions): Gar
       sendJson(response, 200, conversation);
     } else if (method === 'POST' && pathname === '/api/chat' && chat !== undefined) {
       await answerQuestion(request, response, visitor, chat);
+    } else if (method === 'POST' && pathname === '/api/photos' && photos !== undefined) {
+      await answerNewPhoto(request, response, visitor, photos);
+    } else if (method === 'GET' && photo !== null && photos !== undefined) {
+      await sendPhoto(response, photos, String(photo[1]));
     } else if (request.method === 'GET' && pathname === '/api/events') {
       listeners.add(response);
     } else {
@@ -492,6 +501,44 @@ async function answerQuestion(
   sendJson(response, 200, kept);
 }
 
+async function answerNewPhoto(
+  request: IncomingMessage,
+  response: ServerResponse,
+  { owner }: Visitor,
+  folder: string,
+): Promise<void> {
+  // A form of a foreign page cannot send a body of this type.
+  const isPhoto = request.headers['content-type']?.toLowerCase() === 'image/jpeg';
+  if (!owner || !isPhoto || !isOwnOrigin(request.headers)) {
+    sendJson(response, 403, { error: 'forbidden' });
+    return;
+  }
+  const bytes = await readBytes(request, MAX_PHOTO_BYTES);
+  if (bytes === null) {
+    sendJson(response, 413, { error: 'too_large' });
+    return;
+  }
+  if (!isJpeg(bytes)) {
+    sendJson(response, 400, { error: 'bad_request' });
+    return;
+  }
+  sendJson(response, 200, { name: await keepPhoto(folder, bytes) });
+}
+
+async function sendPhoto(response: ServerResponse, folder: string, name: string): Promise<void> {
+  const bytes = await readPhoto(folder, name);
+  if (bytes === null) {
+    sendJson(response, 404, { error: 'not_found' });
+    return;
+  }
+  response.writeHead(200, {
+    'content-type': 'image/jpeg',
+    // The name changes with the content, so a browser may keep the photo.
+    'cache-control': 'private, max-age=31536000, immutable',
+  });
+  response.end(bytes);
+}
+
 // What an owner sends for an entry of the journal, or null when it is refused and answered already.
 async function journalBody<Fields>(
   request: IncomingMessage,
@@ -581,18 +628,24 @@ function sendRefusal(response: ServerResponse, error: unknown): void {
   throw error;
 }
 
-// Null when it is too large. It is read to its end all the same: a browser that is still sending
-// would see a broken connection instead of the answer.
+// Null when it is too large.
 export async function readBody(request: IncomingMessage): Promise<string | null> {
+  const bytes = await readBytes(request, MAX_BODY_BYTES);
+  return bytes === null ? null : bytes.toString();
+}
+
+// Null when there are more than `most`. They are read to their end all the same: a browser that is
+// still sending would see a broken connection instead of the answer.
+async function readBytes(request: IncomingMessage, most: number): Promise<Buffer | null> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size <= MAX_BODY_BYTES) {
+    if (size <= most) {
       chunks.push(chunk);
     }
   }
-  return size <= MAX_BODY_BYTES ? Buffer.concat(chunks).toString() : null;
+  return size <= most ? Buffer.concat(chunks) : null;
 }
 
 // In the time zone of this computer.

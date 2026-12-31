@@ -155,6 +155,8 @@ const PICKED = {
   kg: 2.5,
 };
 
+const PHOTO = `${'a'.repeat(64)}.jpg`;
+
 const addEntry = (body: unknown, headers: OutgoingHttpHeaders = {}) =>
   ask('POST', '/api/journal', { ...JSON_BODY, ...headers }, JSON.stringify(body));
 
@@ -1064,6 +1066,32 @@ test('an owner adds an entry to the journal, and an undo takes it away', async (
   assert.deepEqual(store.read().garden, SAMPLE);
 });
 
+test('an entry is added with photos, and a correction puts others in their place or takes them out', async () => {
+  importSample();
+  const photos = [PHOTO, `${'b'.repeat(64)}.jpg`];
+  const added = await addEntry({ ...PICKED, photos }, OWNER);
+  assert.equal(added.status, 200);
+  const { id } = added.body as { id: string };
+  assert.deepEqual(entryOf(id), { ...PICKED, id, treatment: '', photos });
+
+  assert.equal((await correct(id, { text: 'Друго' }, OWNER)).status, 200);
+  assert.deepEqual(entryOf(id)?.photos, photos);
+  assert.equal((await correct(id, { photos: [PHOTO] }, OWNER)).status, 200);
+  assert.deepEqual(entryOf(id)?.photos, [PHOTO]);
+  assert.equal((await correct(id, { photos: [] }, OWNER)).status, 200);
+  assert.deepEqual(entryOf(id)?.photos, []);
+  assert.equal((await undo(5, OWNER)).status, 200);
+  assert.deepEqual(entryOf(id)?.photos, [PHOTO]);
+});
+
+test('an entry from before the photos gets one with a correction, and an undo leaves it as it was', async () => {
+  importSample();
+  assert.equal((await correct('tomato-blight', { photos: [PHOTO] })).status, 200);
+  assert.deepEqual(entryOf('tomato-blight'), { ...SAMPLE.journal[0], photos: [PHOTO] });
+  assert.equal((await undo(2)).status, 200);
+  assert.deepEqual(store.read().garden, SAMPLE);
+});
+
 test('two entries with the same words are two entries', async () => {
   importSample();
   const nothingMore = { ...PICKED, bed: null, crop: null, variety: null, kg: null };
@@ -1190,6 +1218,8 @@ const WRONG_FIELDS: [string, Record<string, unknown>][] = [
   ['an unknown variety', { variety: 'none' }],
   ['a variety without its crop', { crop: null, variety: 'tomato-dawn' }],
   ['a variety of another crop', { crop: 'pepper', variety: 'tomato-dawn' }],
+  ['too many photos', { photos: Array.from({ length: 7 }, () => PHOTO) }],
+  ['a photo that names a path', { photos: ['../garden.sqlite'] }],
   ['an unknown field', { photo: 'x' }],
   ['an id', { id: 'mine' }],
 ];
