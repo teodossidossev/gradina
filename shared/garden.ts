@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LEAST_WISH_KG, MOST_WISH_KG } from './crops.ts';
 import { isDay } from './day.ts';
 
 // One garden as one JSON document. The descriptions are read by the clients of the MCP server too,
@@ -91,6 +92,16 @@ const crop = z
       .string()
       .regex(/^#[0-9a-f]{6}$/i, 'expected a colour as #rrggbb')
       .describe('The colour of the plant on the map, as #d64532.'),
+    // Optional, because older files and databases have crops without it.
+    wishKg: z
+      .number()
+      .min(LEAST_WISH_KG)
+      .max(MOST_WISH_KG)
+      .nullable()
+      .optional()
+      .describe(
+        'How many kilograms of the crop the family wants from a season, over all of its varieties. It holds for every year until it is changed. null, or no field, when nothing is said.',
+      ),
   })
   .describe('What is grown, such as the tomato. Its sorts are varieties.');
 

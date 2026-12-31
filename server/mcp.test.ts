@@ -114,7 +114,9 @@ test('a client of either protocol finds the eight tools and the instructions', a
       idempotentHint: true,
       openWorldHint: false,
     });
-    assert.match(tools.find(({ name }) => name === 'read_garden')?.description ?? '', /chore/);
+    const reading = tools.find(({ name }) => name === 'read_garden')?.description ?? '';
+    assert.match(reading, /chore/);
+    assert.match(reading, /wishKg/);
     const instructions = one.getInstructions() ?? '';
     assert.match(instructions, /Chores\s+are\s+scheduled\s+tasks\./);
     assert.match(instructions, /Ticks\s+record\s+who\s+finished\s+when\./);
@@ -155,7 +157,12 @@ test('a body above 1 MB is refused, whether its length is told before or not', a
 });
 
 interface Ground {
-  crops: { id: string; name: string; varieties: { id: string; name: string }[] }[];
+  crops: {
+    id: string;
+    name: string;
+    wishKg: number | null;
+    varieties: { id: string; name: string }[];
+  }[];
   years: Record<string, number>;
   notes: { id: string; title: string; year: number; length: number }[];
   version: number;
@@ -170,16 +177,50 @@ test('the ground is read with its beds, its crops and the number of plantings, b
   assert.deepEqual(crops[0], {
     id: 'tomato',
     name: 'Домат',
+    wishKg: 60,
     varieties: [
       { id: 'tomato-dawn', name: 'Ранна зора' },
       { id: 'tomato-ember', name: 'Есенна жарава' },
     ],
+  });
+  assert.deepEqual(crops[1], {
+    id: 'pepper',
+    name: 'Пипер',
+    wishKg: null,
+    varieties: [{ id: 'pepper-horn', name: 'Сладък рог' }],
   });
   assert.deepEqual(years, { '2027': 16 });
   const length = SAMPLE.notes[0]?.text.length;
   assert.deepEqual(notes, [{ id: 'plan-2027', title: 'План 2027', year: 2027, length }]);
   assert.equal(version, 1);
   assert.match(today, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('the wish of a crop is written, read and taken away', async () => {
+  const wish = (wishKg: number | null) => ({
+    summary: 'Колко пипер искаме.',
+    operations: [{ do: 'change', list: 'crops', id: 'pepper', fields: { wishKg } }],
+  });
+  const read = async () =>
+    (await ask<Ground>('read_garden')).crops.find(({ id }) => id === 'pepper')?.wishKg;
+  await ask('change_garden', wish(12.5));
+  assert.equal(await read(), 12.5);
+  await ask('change_garden', wish(null));
+  assert.equal(await read(), null);
+});
+
+test('a wish outside its limits is refused at its field and changes nothing', async () => {
+  for (const wishKg of [0, -1, 0.0099999, 10_000.0000001]) {
+    const fields = { wishKg };
+    const refusal = await refusedChange({ do: 'change', list: 'crops', id: 'pepper', fields });
+    assert.equal(refusal.error, 'breaks_rules');
+    assert.deepEqual(
+      refusal.errors.map(({ at }) => at),
+      ['crops/pepper'],
+    );
+    assert.match(refusal.errors[0]?.text ?? '', /^wishKg: /);
+  }
+  assert.deepEqual(store.read(), { garden: SAMPLE, version: 1, ticks: [] });
 });
 
 test('a note is written, named with the length of its Markdown and read whole', async () => {

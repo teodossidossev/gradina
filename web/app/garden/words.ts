@@ -1,4 +1,5 @@
 import { InjectionToken } from '@angular/core';
+import { surplusOf, weeksOf, type Harvest } from '../../../shared/crops.ts';
 import type { Day } from '../../../shared/day.ts';
 import type { Bed, Crop, Garden, Planting, Variety } from '../../../shared/garden.ts';
 import { countOf, placesOf, type EventKind, type GardenEvent } from '../../../shared/season.ts';
@@ -146,6 +147,33 @@ export function weightWords(kg: number): string {
   return tenths < 100
     ? `${Math.floor(tenths / 10)},${tenths % 10}${NBSP}кг`
     : `${numberWords(kg, 0)}${NBSP}кг`;
+}
+
+// How many plants there are and what they give: „17 корена, около 56 кг“.
+export function amountWords(roots: number, harvest: Harvest | null): string {
+  const plants = `${roots}${NBSP}${roots === 1 ? 'корен' : 'корена'}`;
+  return harvest === null
+    ? `${plants}, добивът не е известен`
+    : `${plants}, ${harvest.isWhole ? 'около' : 'поне'} ${weightWords(harvest.kg)}`;
+}
+
+// What is wanted of a crop, and whether its harvest is enough where that can be told.
+export function wishWords(wishKg: number, harvest: Harvest | null): string {
+  const wish = `искаме ${numberWords(wishKg)}${NBSP}кг`;
+  if (harvest === null || !harvest.isWhole) {
+    return wish;
+  }
+  const surplus = surplusOf(harvest.kg, wishKg);
+  return surplus === 0
+    ? `${wish}, стига`
+    : `${wish}, с${NBSP}${weightWords(Math.abs(surplus))} ${surplus < 0 ? 'по-малко' : 'повече'}`;
+}
+
+// The same for one week of so many days of picking.
+export function weekWords(harvestKg: number, pickingDays: number, wishKg: number | null): string {
+  const inWeek = (kg: number): string => weightWords(kg / weeksOf(pickingDays));
+  const wish = wishKg === null ? '' : `, искаме ${inWeek(wishKg)}`;
+  return `на седмица, докато се бере: около ${inWeek(harvestKg)}${wish}`;
 }
 
 export function sizeWords({ kind, width, length, depth }: Bed): string {

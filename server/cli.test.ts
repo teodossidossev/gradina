@@ -158,9 +158,10 @@ test('a wrong call prints the usage and does not open the data', () => {
   assert.equal(existsSync(data), false);
 });
 
-test('an imported garden is exported as the same document', async () => {
-  const run = commandsWith(join(folder, 'round-trip'));
-  assert.deepEqual(run('import', SAMPLE), {
+// Imports the file into a data folder of this name and compares what comes out with what went in.
+async function assertRoundTrip(name: string, file: string): Promise<void> {
+  const run = commandsWith(join(folder, name));
+  assert.deepEqual(run('import', file), {
     status: 0,
     stdout: 'No errors, no remarks\nImported as change 1\n',
     stderr: '',
@@ -169,16 +170,30 @@ test('an imported garden is exported as the same document', async () => {
   const printed = run('export');
   assert.equal(printed.status, 0);
   assert.equal(printed.stderr, '');
-  assert.equal(printed.stdout, `${JSON.stringify(JSON.parse(sample), null, 2)}\n`);
+  const given: unknown = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(printed.stdout, `${JSON.stringify(given, null, 2)}\n`);
 
-  const file = join(folder, 'exported.json');
-  assert.deepEqual(run('export', file), { status: 0, stdout: '', stderr: '' });
-  assert.equal(await readFile(file, 'utf8'), printed.stdout);
-  assert.deepEqual(run('import', file), {
+  const exported = join(folder, `${name}-exported.json`);
+  assert.deepEqual(run('export', exported), { status: 0, stdout: '', stderr: '' });
+  assert.equal(await readFile(exported, 'utf8'), printed.stdout);
+  assert.deepEqual(run('import', exported), {
     status: 1,
     stdout: 'No errors, no remarks\n',
     stderr: 'This garden is stored already.\n',
   });
+}
+
+test('an imported garden is exported as the same document', async () => {
+  assert.match(sample, /"wishKg"/);
+  await assertRoundTrip('round-trip', SAMPLE);
+});
+
+test('a garden file from before the wishes is exported as the same document', async () => {
+  const text = changed(({ crops }) => {
+    crops.forEach((crop) => delete crop.wishKg);
+  });
+  assert.doesNotMatch(text, /wishKg/);
+  await assertRoundTrip('no-wishes', await fileOf('no-wishes.json', text));
 });
 
 test('another garden needs --replace to take the place of the stored one', async () => {

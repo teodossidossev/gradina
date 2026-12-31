@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import type { Bed, Garden, Planting } from '../../../shared/garden.ts';
 import sample from '../../../samples/garden.json';
 import {
+  amountWords,
   bedsWords,
   daysFromTo,
   dayWords,
@@ -18,7 +19,9 @@ import {
   TODAY,
   untilWords,
   weekdayOf,
+  weekWords,
   weightWords,
+  wishWords,
   workDaysWords,
 } from './words';
 
@@ -171,6 +174,67 @@ describe('the words of a weight', () => {
     [22.5, '23 кг'],
   ])('%d kg are „%s“', (kg, words) => {
     expect(plain(weightWords(kg))).toBe(words);
+  });
+});
+
+describe('the words of what a crop gives', () => {
+  const whole = (kg: number) => ({ kg, isWhole: true });
+  const part = (kg: number) => ({ kg, isWhole: false });
+
+  it('tell the roots and the harvest, as far as it is known', () => {
+    expect(plain(amountWords(17, whole(56)))).toBe('17 корена, около 56 кг');
+    expect(plain(amountWords(17, part(52.5)))).toBe('17 корена, поне 53 кг');
+    expect(plain(amountWords(6, null))).toBe('6 корена, добивът не е известен');
+    expect(plain(amountWords(6, whole(0.4)))).toBe('6 корена, около 400 г');
+  });
+
+  it('say a single root in the singular', () => {
+    expect(plain(amountWords(1, whole(3.5)))).toBe('1 корен, около 3,5 кг');
+    expect(plain(amountWords(21, null))).toBe('21 корена, добивът не е известен');
+  });
+
+  it('keep a number with what it counts on one line', () => {
+    expect(amountWords(17, whole(56))).toBe(`17${NBSP}корена, около 56${NBSP}кг`);
+    expect(wishWords(60, null)).toBe(`искаме 60${NBSP}кг`);
+  });
+
+  it('compare the harvest with the wish', () => {
+    expect(plain(wishWords(60, whole(56)))).toBe('искаме 60 кг, стига');
+    expect(plain(wishWords(30, whole(22.5)))).toBe('искаме 30 кг, с 7,5 кг по-малко');
+    expect(plain(wishWords(12, whole(25)))).toBe('искаме 12 кг, с 13 кг повече');
+    // Exactly a tenth is still enough, a gram more is not.
+    expect(plain(wishWords(60, whole(54)))).toBe('искаме 60 кг, стига');
+    expect(plain(wishWords(60, whole(53.999)))).toBe('искаме 60 кг, с 6,0 кг по-малко');
+  });
+
+  it('compare nothing when the harvest is not known for every planting, or at all', () => {
+    expect(plain(wishWords(60, part(52.5)))).toBe('искаме 60 кг');
+    expect(plain(wishWords(60, null))).toBe('искаме 60 кг');
+  });
+
+  it.each([
+    [0.01, '0,01 кг'],
+    [0.5, '0,5 кг'],
+    [2.255, '2,26 кг'],
+    [12.5, '12,5 кг'],
+    [9999.999, '10 000 кг'],
+    [10000, '10 000 кг'],
+  ])('write a wish of %d kg with at most two decimals', (kg, words) => {
+    expect(plain(wishWords(kg, null))).toBe(`искаме ${words}`);
+  });
+
+  it('tell the same for a week of picking', () => {
+    expect(plain(weekWords(56, 123, 60))).toBe(
+      'на седмица, докато се бере: около 3,2 кг, искаме 3,4 кг',
+    );
+    expect(plain(weekWords(23, 53, null))).toBe('на седмица, докато се бере: около 3,0 кг');
+  });
+
+  it('take a few days of picking for a whole week', () => {
+    const words = 'на седмица, докато се бере: около 5,0 кг, искаме 4,0 кг';
+    expect(plain(weekWords(5, 1, 4))).toBe(words);
+    expect(plain(weekWords(5, 7, 4))).toBe(words);
+    expect(plain(weekWords(5, 8, 4))).not.toBe(words);
   });
 });
 
