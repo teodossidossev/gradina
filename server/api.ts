@@ -18,6 +18,7 @@ import type { CopyTry } from './copies.ts';
 import { isJpeg, keepPhoto, MAX_PHOTO_BYTES, readPhoto } from './photos.ts';
 import { StoreError, type Actor, type Change, type ChangeResult, type Store } from './store.ts';
 import { isOwnOrigin, mayChange, mayTick, mayUntick, type Visitor } from './visitor.ts';
+import type { ForecastDay } from './weather.ts';
 
 export interface Health {
   // The commit of the installed release, or null when the site runs from a checkout.
@@ -35,6 +36,8 @@ export interface ApiOptions {
   // The folder of the photos, which the first photo makes. Without it the addresses of the photos are
   // not known.
   photos?: string;
+  // Gives the forecast. Without it `/api/weather` has no days.
+  weather?: () => Promise<ForecastDay[]>;
 }
 
 export interface GardenApi {
@@ -80,7 +83,13 @@ const CHAT_REFUSALS: Record<ChatRefusal, number> = {
   busy: 409,
 };
 
-export function gardenApi({ store, health, chat: chatOptions, photos }: ApiOptions): GardenApi {
+export function gardenApi({
+  store,
+  health,
+  chat: chatOptions,
+  photos,
+  weather,
+}: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
   const chat = chatOptions && gardenChat(store, chatOptions);
 
@@ -129,6 +138,8 @@ export function gardenApi({ store, health, chat: chatOptions, photos }: ApiOptio
       }
     } else if (method === 'GET' && pathname === '/api/changes') {
       sendJson(response, 200, { changes: store.changes(CHANGES_SHOWN) });
+    } else if (method === 'GET' && pathname === '/api/weather') {
+      sendJson(response, 200, { days: (await weather?.()) ?? [] });
     } else if (method === 'GET' && pathname === '/api/chat' && chat !== undefined) {
       const conversation: Conversation = { questions: chat.questions(), owner: visitor.owner };
       sendJson(response, 200, conversation);

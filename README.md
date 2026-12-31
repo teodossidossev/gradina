@@ -40,6 +40,7 @@ The settings are environment variables:
 | `GRADINA_HOSTS`     | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)                                            |
 | `GRADINA_OWNERS`    | empty                    | The Tailscale logins that may change the garden and ask in the chat, with commas. Every other login reads both and ticks off works |
 | `GRADINA_ASSISTANT` | `codex`                  | The program that answers in [the chat](#ask-on-the-site): `codex` or `claude`                                                      |
+| `GRADINA_PLACE`     | empty                    | The latitude and the longitude of the nearest town, for [the forecast](#get-the-forecast): `42.5,25.5`                             |
 
 Only this computer reaches the port, and whoever uses this computer itself counts as an owner. For
 your other devices see [below](#open-it-on-your-other-devices).
@@ -94,6 +95,24 @@ Put the name of that address and your login into `~/.config/gradina/env`, and re
 GRADINA_HOSTS=garden.example.ts.net
 GRADINA_OWNERS=you@example.com
 ```
+
+### Get the forecast
+
+The site can fetch the forecast of seven days from [Open-Meteo](https://open-meteo.com/). Put the
+latitude and the longitude of the nearest town, and not of your garden, into `~/.config/gradina/env`,
+with a comma and no space, and restart the service:
+
+```bash
+GRADINA_PLACE=42.5,25.5
+```
+
+Only these two numbers go to Open-Meteo, rounded to two decimals, and nothing else about your garden.
+The site asks only when somebody wants the forecast, and at most once an hour as long as an answer
+comes. Without the setting it asks nobody. The service is
+[free for private use](https://open-meteo.com/en/terms).
+
+http://127.0.0.1:8791/api/weather shows what came. When `days` is empty there although the setting is
+in its place, `journalctl --user -u gradina` tells why.
 
 ### Put a copy back
 
