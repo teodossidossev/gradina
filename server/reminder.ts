@@ -1,12 +1,14 @@
 import type { Day } from '../shared/day.ts';
 import type { Garden } from '../shared/garden.ts';
+import { coldNightWords, dayWarnings, type ForecastDay } from '../shared/weather.ts';
 import { aboutWords, EVENT_WORDS, NBSP, sortsOf } from '../shared/words.ts';
 import { worksBetween, type Tick, type Work } from '../shared/works.ts';
 import type { Store } from './store.ts';
 
 export interface Reminder {
-  // From now on a message goes out at 7 o'clock of each day on which a work begins or ends. When that
-  // hour is over already, the first one can be that of tomorrow.
+  // From now on a message goes out at 7 o'clock of each day on which a work begins or ends or the
+  // weather gives a warning, and another one at 17 when something has to be covered for the night. An
+  // hour that is over already has its first message tomorrow.
   start(): void;
   stop(): void;
 }
@@ -17,6 +19,8 @@ export interface ReminderOptions {
   // The address of the site, for the press on a message. Without it a message has no link.
   address: string | null;
   store: Pick<Store, 'read'>;
+  // Reads the forecast. It never fails: without a forecast there are no days, and so no warnings.
+  weather: () => Promise<ForecastDay[]>;
   // The address of ntfy. A test puts its own server here.
   service?: string;
   now?: () => Date;
@@ -24,7 +28,8 @@ export interface ReminderOptions {
 
 const NTFY = 'https://ntfy.sh/';
 const TITLE = 'Градината';
-const HOUR_OF_MESSAGE = 7;
+const MORNING_HOUR = 7;
+const EVENING_HOUR = 17;
 const CHECK_MS = 60_000;
 const WAIT_MS = 5000;
 const MOST_WORKS = 3;
@@ -33,25 +38,26 @@ export function dailyReminder({
   topic,
   address,
   store,
+  weather,
   service = NTFY,
   now = () => new Date(),
 }: ReminderOptions): Reminder {
   let timer: NodeJS.Timeout | undefined;
-  let due = new Date(0);
-  // The last day whose message had its turn.
-  let told: Day | null = null;
 
-  const remind = async (secret: string, day: Day): Promise<void> => {
+  const remind = async (secret: string, day: Day, wordsOf: WordsOfMessage): Promise<void> => {
     try {
       const { garden, ticks } = store.read();
-      const works = garden === null ? [] : worksToTell(garden, ticks, day);
-      if (garden === null || works.length === 0) {
+      if (garden === null) {
+        return;
+      }
+      const message = wordsOf(garden, ticks, await weather(), day);
+      if (message === '') {
         return;
       }
       await send(service, {
         topic: secret,
         title: TITLE,
-        message: messageWords(garden, works),
+        message,
         ...(address === null ? {} : { click: `${address}/calendar?day=${day}` }),
       });
     } catch (error) {
@@ -60,45 +66,63 @@ export function dailyReminder({
     }
   };
 
-  const remindWhenDue = (secret: string): void => {
-    const time = now();
-    const next = nextMessage(time);
-    if (time < due) {
-      // When the clock was set back, the next message comes earlier than was thought.
-      due = next < due ? next : due;
-      return;
-    }
-    due = next;
-    const day = dayOf(time);
-    // A computer may wake on a later day before 7 o'clock, and a clock that was set back comes to the
-    // same hour twice.
-    if (time < messageTime(time, 0) || day === told) {
-      return;
-    }
-    told = day;
-    void remind(secret, day);
-  };
-
   return {
     start(): void {
-      if (topic !== null) {
-        due = nextMessage(now());
-        // Not one long timer: that one would not notice a computer that slept or a clock that was set.
-        timer = setInterval(() => remindWhenDue(topic), CHECK_MS);
+      if (topic === null) {
+        return;
       }
+      const isMorningDue = dailyTurn(MORNING_HOUR, now());
+      const isEveningDue = dailyTurn(EVENING_HOUR, now());
+      // Not one long timer: that one would not notice a computer that slept or a clock that was set.
+      timer = setInterval(() => {
+        const time = now();
+        // Both are asked each time, because each one keeps its own turn.
+        const [isMorning, isEvening] = [isMorningDue(time), isEveningDue(time)];
+        // After a sleep over both hours one message is enough: that of the morning has the night too.
+        if (isMorning) {
+          void remind(topic, dayOf(time), morningWords);
+        } else if (isEvening) {
+          void remind(topic, dayOf(time), eveningWords);
+        }
+      }, CHECK_MS);
     },
     stop: () => clearInterval(timer),
   };
 }
 
-// The first 7 o'clock after this time.
-function nextMessage(now: Date): Date {
-  const today = messageTime(now, 0);
-  return now < today ? today : messageTime(now, 1);
+// Gives the function that says, each time it is asked, whether the message of this hour has its turn now.
+// It says so once a day at most, and for the first time at the first such hour after `start`.
+function dailyTurn(hour: number, start: Date): (time: Date) => boolean {
+  let due = nextTime(hour, start);
+  // The last day whose message had its turn.
+  let told: Day | null = null;
+  return (time) => {
+    const next = nextTime(hour, time);
+    if (time < due) {
+      // When the clock was set back, the next message comes earlier than was thought.
+      due = next < due ? next : due;
+      return false;
+    }
+    due = next;
+    const day = dayOf(time);
+    // A computer may wake on a later day before the hour, and a clock that was set back comes to the
+    // same hour twice.
+    if (time < timeOf(hour, time, 0) || day === told) {
+      return false;
+    }
+    told = day;
+    return true;
+  };
 }
 
-function messageTime(now: Date, daysLater: number): Date {
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysLater, HOUR_OF_MESSAGE);
+// The first time after `now` when it is this hour.
+function nextTime(hour: number, now: Date): Date {
+  const today = timeOf(hour, now, 0);
+  return now < today ? today : timeOf(hour, now, 1);
+}
+
+function timeOf(hour: number, now: Date, daysLater: number): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysLater, hour);
 }
 
 function dayOf(time: Date): Day {
@@ -116,7 +140,28 @@ function worksToTell(garden: Garden, ticks: Tick[], today: Day): Work[] {
   );
 }
 
-function messageWords(garden: Garden, works: Work[]): string {
+// What a message says on a day. Empty when there is nothing to say, and then no message goes out.
+type WordsOfMessage = (
+  garden: Garden,
+  ticks: Tick[],
+  forecast: ForecastDay[],
+  today: Day,
+) => string;
+
+const morningWords: WordsOfMessage = (garden, ticks, forecast, today) => {
+  const works = worksToTell(garden, ticks, today);
+  const parts = [
+    works.length === 0 ? null : workWords(garden, works),
+    coldNightWords(garden, forecast, today),
+    ...dayWarnings(forecast, today),
+  ];
+  return parts.filter((part) => part !== null).join(' ');
+};
+
+const eveningWords: WordsOfMessage = (garden, _ticks, forecast, today) =>
+  coldNightWords(garden, forecast, today) ?? '';
+
+function workWords(garden: Garden, works: Work[]): string {
   const sorts = sortsOf(garden);
   const parts = works.slice(0, MOST_WORKS).map(({ event, chore }) => {
     if (event === null) {
