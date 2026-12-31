@@ -12,6 +12,7 @@ test('without settings the site has its usual port and folder, and nobody else h
     hosts: [],
     owners: [],
     assistant: 'codex',
+    place: null,
     commit: null,
   };
   assert.deepEqual(readSettings({}), usual);
@@ -23,6 +24,7 @@ test('without settings the site has its usual port and folder, and nobody else h
       GRADINA_HOSTS: '',
       GRADINA_OWNERS: '',
       GRADINA_ASSISTANT: '',
+      GRADINA_PLACE: '',
       GRADINA_COMMIT: '',
     }),
     usual,
@@ -77,6 +79,31 @@ test('the assistant is one of the two, and any other word is refused by the name
       () => readSettings({ GRADINA_ASSISTANT: word }),
       /^Error: GRADINA_ASSISTANT .+\.$/,
       word,
+    );
+  }
+});
+
+test('the place is a latitude and a longitude, and anything else is refused by the name of the setting', () => {
+  assert.deepEqual(readSettings({ GRADINA_PLACE: '42.5,25.5' }).place, {
+    latitude: 42.5,
+    longitude: 25.5,
+  });
+  for (const place of [
+    '42.5',
+    '42.5,east',
+    '91,25.5',
+    '42.5,181',
+    '42.5,',
+    ',25.5',
+    '42.5,25.5,25.5',
+    '42.5,Infinity',
+    'NaN,25.5',
+    ' ',
+  ]) {
+    assert.throws(
+      () => readSettings({ GRADINA_PLACE: place }),
+      /^Error: GRADINA_PLACE .+\.$/,
+      place,
     );
   }
 });

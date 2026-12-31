@@ -4,6 +4,7 @@ import { nightlyCopies } from './copies.ts';
 import { siteServer } from './http.ts';
 import { readSettings, type Settings } from './settings.ts';
 import { openStore, type Store } from './store.ts';
+import { weatherOf } from './weather.ts';
 
 const web = fileURLToPath(new URL('../dist/web/', import.meta.url));
 const LAST_ANSWERS_MS = 1000;
@@ -19,12 +20,13 @@ try {
   process.exit(1);
 }
 
-const { port, data, hosts, owners, assistant, commit } = settings;
+const { port, data, hosts, owners, assistant, place, commit } = settings;
 const copies = nightlyCopies({ data, folder: settings.copies, now: () => new Date() });
 const health = () => ({ commit, copy: copies.newest() });
 const chat = { folder: data, assistant };
 const photos = join(data, 'photos');
-const server = siteServer({ web, store, hosts, owners, health, chat, photos });
+const weather = weatherOf({ place });
+const server = siteServer({ web, store, hosts, owners, health, chat, photos, weather });
 
 // Only this machine reaches the port. Everybody else comes through `tailscale serve`.
 server.listen(port, '127.0.0.1', () => {

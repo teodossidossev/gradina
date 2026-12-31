@@ -2,6 +2,12 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import type { Assistant } from '../shared/chat.ts';
 
+// In degrees, negative to the south and to the west.
+export interface Coordinates {
+  latitude: number;
+  longitude: number;
+}
+
 export interface Settings {
   // The port on 127.0.0.1.
   port: number;
@@ -15,6 +21,8 @@ export interface Settings {
   owners: string[];
   // The program that answers in the chat.
   assistant: Assistant;
+  // The nearest town, for the forecast, or null when the site has none.
+  place: Coordinates | null;
   // The commit of the installed release, or null when the site runs from a checkout.
   commit: string | null;
 }
@@ -30,6 +38,7 @@ export function readSettings(env: Environment): Settings {
     hosts: listOf(env['GRADINA_HOSTS']),
     owners: listOf(env['GRADINA_OWNERS']),
     assistant: readAssistant(env),
+    place: readPlace(env),
     commit: env['GRADINA_COMMIT'] || null,
   };
 }
@@ -64,6 +73,22 @@ function readAssistant(env: Environment): Assistant {
     throw new Error(`GRADINA_ASSISTANT has to be codex or claude, but it is "${text}".`);
   }
   return text;
+}
+
+function readPlace(env: Environment): Coordinates | null {
+  const text = env['GRADINA_PLACE'];
+  if (!text) {
+    return null;
+  }
+  const [, latitude, longitude] = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(text) ?? [];
+  const place = { latitude: Number(latitude), longitude: Number(longitude) };
+  // Without a match both are NaN, which is within no limit.
+  if (!(Math.abs(place.latitude) <= 90 && Math.abs(place.longitude) <= 180)) {
+    throw new Error(
+      `GRADINA_PLACE has to be a latitude from -90 to 90 and a longitude from -180 to 180 with a comma and no space, such as 42.5,25.5, but it is "${text}".`,
+    );
+  }
+  return place;
 }
 
 function listOf(text = ''): string[] {
