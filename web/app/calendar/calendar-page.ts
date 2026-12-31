@@ -70,6 +70,7 @@ export class CalendarPage {
 
   protected readonly garden = this.data.garden;
   protected readonly state = this.data.state;
+  protected readonly reminders = this.data.reminders;
   protected readonly day = this.place.day;
   protected readonly year = computed(() => this.day().slice(0, 4));
   protected readonly openNotes = signal<ReadonlySet<string>>(new Set());

@@ -140,5 +140,8 @@
         <button type="button" (click)="chooseYear(next)">{{ next }} ›</button>
       }
     </p>
+    @if (reminders(); as address) {
+      <p class="end">Напомняния на телефона: <a class="link" [href]="address">Отвори в ntfy</a></p>
+    }
   }
 </div>

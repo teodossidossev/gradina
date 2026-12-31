@@ -41,7 +41,7 @@ interface Answer {
   garden: Garden;
   version: number;
   ticks?: Tick[];
-  visitor?: { owner: boolean };
+  visitor?: { owner: boolean; reminders?: string };
 }
 
 // What a press asks for one work: its tick, or null for none.
@@ -59,6 +59,7 @@ export class GardenData {
   // The number of the last change that `latest` has.
   private readonly latestVersion = signal(0);
   private readonly visitorIsOwner = signal(false);
+  private readonly visitorReminders = signal<string | null>(null);
   private readonly readingTaken = new Subject<void>();
   private readonly readingFailed = new Subject<void>();
   private reading?: Subscription;
@@ -81,6 +82,8 @@ export class GardenData {
   readonly state = this.present.asReadonly();
   readonly version = this.latestVersion.asReadonly();
   readonly isOwner = this.visitorIsOwner.asReadonly();
+  // The link that subscribes a phone to the reminders, or null for a visitor who gets none.
+  readonly reminders = this.visitorReminders.asReadonly();
   // Tells of every answer about the garden, once it is taken over, also when there is no garden.
   readonly readings = this.readingTaken.asObservable();
   // Tells of every reading that failed. The state alone does not: it stays as it is when one fails
@@ -121,6 +124,7 @@ export class GardenData {
         this.latest.set(garden);
         this.latestVersion.set(version);
         this.visitorIsOwner.set(visitor?.owner ?? false);
+        this.visitorReminders.set(visitor?.reminders ?? null);
         this.present.set('ready');
         this.take(ticks);
         this.readingTaken.next();
@@ -130,6 +134,7 @@ export class GardenData {
           this.latest.set(null);
           this.latestVersion.set(0);
           this.visitorIsOwner.set(false);
+          this.visitorReminders.set(null);
           this.take([]);
           this.present.set('absent');
           this.readingTaken.next();
