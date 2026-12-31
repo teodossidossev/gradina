@@ -60,6 +60,28 @@ export interface ChangeResult extends TrialResult {
   change: Change;
 }
 
+// A question of the chat as the file keeps it.
+export interface KeptQuestion {
+  number: number;
+  // ISO 8601 in UTC.
+  at: string;
+  question: string;
+  // The program that was asked.
+  assistant: 'codex';
+  // The id of its conversation, or null until the program has told it.
+  conversation: string | null;
+  // Whether the program was started with it for a new conversation.
+  isNew: boolean;
+  answer: string | null;
+  failed: boolean;
+}
+
+export type NewQuestion = Pick<KeptQuestion, 'question' | 'assistant'>;
+// What becomes known of a question after it was kept.
+export type QuestionChange = Partial<
+  Pick<KeptQuestion, 'conversation' | 'isNew' | 'answer' | 'failed'>
+>;
+
 export interface Store {
   // The garden, the number of the last change and the ticks of the works that the garden has now, by
   // the id of the work. All of them are of the same moment.
@@ -88,6 +110,16 @@ export interface Store {
   // `dataVersion` cannot tell. A tick has no number, so after one the last number comes again. The
   // listener must not throw. The answer ends it.
   onChange(listener: (number: number) => void): () => void;
+  // The last questions, the oldest first.
+  questions(limit: number): KeptQuestion[];
+  addQuestion(question: NewQuestion): KeptQuestion;
+  // Writes these fields of a question and leaves its others as they are, also those that only a later
+  // release knows.
+  changeQuestion(number: number, fields: QuestionChange): void;
+  // The number of the first question of all that has an answer, or null.
+  firstAnswered(): number | null;
+  // The newest id of a conversation that is kept, or null.
+  lastConversation(): string | null;
   close(): void;
 }
 
@@ -183,6 +215,12 @@ const TICKS = `
   ) STRICT;
 `;
 
+// Beside the format for the same reason. The fields of a question are JSON, so that a later release can
+// add one and this one still leaves it alone.
+const QUESTIONS = `
+  CREATE TABLE IF NOT EXISTS questions (number INTEGER PRIMARY KEY, json TEXT NOT NULL) STRICT;
+`;
+
 // The types say the same, but an operation comes from outside, where nobody checked them.
 const list = z.enum(LISTS);
 const operations = z.array(
@@ -229,6 +267,11 @@ interface ChangeRow extends Omit<Change, 'who'> {
   whole: number;
 }
 
+interface QuestionRow {
+  number: number;
+  json: string;
+}
+
 export function openStore(folder: string): Store {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const file = join(folder, 'garden.sqlite');
@@ -258,6 +301,7 @@ function prepare(database: DatabaseSync, file: string): void {
       database.exec(`PRAGMA user_version = ${FORMAT}`);
     }
     database.exec(TICKS);
+    database.exec(QUESTIONS);
   });
 }
 
@@ -438,6 +482,61 @@ class SqliteStore implements Store {
   onChange(listener: (number: number) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  questions(limit: number): KeptQuestion[] {
+    const rows = this.#database
+      .prepare('SELECT number, json FROM questions ORDER BY number DESC LIMIT ?')
+      .all(limit) as unknown as QuestionRow[];
+    return rows.map(questionOf).reverse();
+  }
+
+  addQuestion({ question, assistant }: NewQuestion): KeptQuestion {
+    const at = new Date().toISOString();
+    const fields = {
+      at,
+      question,
+      assistant,
+      conversation: null,
+      isNew: false,
+      answer: null,
+      failed: false,
+    };
+    // SQLite gives the number, which is one more than the highest.
+    const { lastInsertRowid } = this.#database
+      .prepare('INSERT INTO questions (json) VALUES (?)')
+      .run(JSON.stringify(fields));
+    return { number: Number(lastInsertRowid), ...fields };
+  }
+
+  changeQuestion(number: number, fields: QuestionChange): void {
+    transaction(this.#database, 'IMMEDIATE', () => {
+      const row = this.#database
+        .prepare('SELECT json FROM questions WHERE number = ?')
+        .get(number) as Pick<QuestionRow, 'json'> | undefined;
+      if (row === undefined) {
+        throw new Error(`There is no question ${number}.`);
+      }
+      const json = JSON.stringify({ ...(JSON.parse(row.json) as object), ...fields });
+      this.#database.prepare('UPDATE questions SET json = ? WHERE number = ?').run(json, number);
+    });
+  }
+
+  firstAnswered(): number | null {
+    const row = this.#database
+      .prepare("SELECT min(number) AS number FROM questions WHERE json ->> '$.answer' IS NOT NULL")
+      .get();
+    return (row as { number: number | null }).number;
+  }
+
+  lastConversation(): string | null {
+    const row = this.#database
+      .prepare(
+        `SELECT json ->> '$.conversation' AS id FROM questions
+         WHERE id IS NOT NULL ORDER BY number DESC LIMIT 1`,
+      )
+      .get() as { id: string } | undefined;
+    return row?.id ?? null;
   }
 
   close(): void {
@@ -664,6 +763,10 @@ function keyOf(list: Thing['list'], id: string): string {
 
 function thingOf({ list, id, place, json }: ThingRow): Thing {
   return { list, id, place, value: JSON.parse(json) as object };
+}
+
+function questionOf({ number, json }: QuestionRow): KeptQuestion {
+  return { ...(JSON.parse(json) as Omit<KeptQuestion, 'number'>), number };
 }
 
 function columnsOf(thing: Thing | undefined): [number | null, string | null] {

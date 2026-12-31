@@ -1,0 +1,95 @@
+<app-site-nav page="chat" [day]="position().day" [bed]="position().bed" />
+
+<div class="content">
+  <h1>Чат</h1>
+
+  @for (exchange of exchanges(); track exchange.number) {
+    <section
+      #row
+      class="exchange"
+      [attr.aria-labelledby]="'question-' + exchange.number"
+      tabindex="-1"
+    >
+      <h2 [id]="'question-' + exchange.number">{{ exchange.question }}</h2>
+      @if (exchange.newConversation) {
+        <p class="soft">Помощникът започна нов разговор и не помни казаното дотук.</p>
+      }
+      @if (exchange.words !== null) {
+        <p class="soft with-button">
+          {{ exchange.words }}
+          @if (exchange.isRepeatable && canAsk()) {
+            <button type="button" [disabled]="isBusy()" (click)="askAgain(exchange.question)">
+              Попитай пак
+            </button>
+          }
+        </p>
+      } @else {
+        <div class="text">
+          @for (part of exchange.parts; track part.id) {
+            @if (part.title !== null) {
+              <h3>{{ part.title }}</h3>
+            }
+            <div [innerHTML]="part.html"></div>
+          }
+        </div>
+      }
+    </section>
+  }
+
+  <div class="below">
+    <!-- Below the conversation, so that words that come and go move nothing of it. -->
+    <div role="status">
+      @switch (state()) {
+        @case ('loading') {
+          <p>Зареждам разговора…</p>
+        }
+        @case ('failed') {
+          <p class="with-button">
+            Разговорът не се зареди.
+            <button type="button" (click)="readAgain()">Опитай пак</button>
+          </p>
+        }
+      }
+    </div>
+    <div class="visually-hidden" role="status">
+      @for (one of news(); track one.number) {
+        <p>{{ one.words }}</p>
+      }
+    </div>
+
+    @if (isEmpty()) {
+      <p>Още няма въпроси.</p>
+      @if (canAsk()) {
+        <p>Питай с твои думи, например: Какво да посея тази седмица?</p>
+      }
+    }
+
+    @if (canAsk()) {
+      <form (submit)="send($event)">
+        <label for="question">Твоят въпрос</label>
+        <textarea
+          id="question"
+          rows="3"
+          [value]="draft()"
+          [attr.aria-describedby]="problem() === 'too_long' ? 'too-long' : null"
+          (input)="write($event)"
+          (keydown)="press($event)"
+        ></textarea>
+        <!-- The words stand beside the button, because below it they would be out of view. -->
+        <div class="send">
+          <button type="submit" [disabled]="isBusy() || problem() !== null">Попитай</button>
+          @if (problem() === 'too_long') {
+            <p id="too-long" class="refused" role="alert">
+              Въпросът може да има най-много {{ longest }} знака.
+            </p>
+          } @else if (unsent()) {
+            <p class="refused" role="alert">Въпросът не се изпрати. Опитай пак.</p>
+          }
+        </div>
+      </form>
+    } @else if (isOwner()) {
+      <p>Тук още няма градина.</p>
+      <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+    }
+  </div>
+</div>

@@ -828,8 +828,9 @@ test('a database from before the ticks keeps what it has and stays one that its 
   const after = tablesOf(file);
   assert.equal(format, 1);
   assert.equal(after.format, 1);
-  const { ticks, ...others } = after.tables;
+  const { ticks, questions, ...others } = after.tables;
   assert.match(String(ticks), /^CREATE TABLE ticks/);
+  assert.match(String(questions), /^CREATE TABLE questions/);
   assert.deepEqual(others, tables);
   store = openStore(old);
   assert.deepEqual(store.read(), { garden: SAMPLE, version: 3, ticks: [tick] });
@@ -854,6 +855,78 @@ test('the file keeps when a tick was made and by which login', (t) => {
       },
     ],
   );
+});
+
+const ask = (question: string) => store.addQuestion({ question, assistant: 'codex' });
+
+test('a question is kept with its answer, also when the file is opened again', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-04-16T09:30:00Z') });
+  const asked = ask('Кога садя?');
+  assert.deepEqual(asked, {
+    number: 1,
+    at: '2027-04-16T09:30:00.000Z',
+    question: 'Кога садя?',
+    assistant: 'codex',
+    conversation: null,
+    isNew: false,
+    answer: null,
+    failed: false,
+  });
+  store.changeQuestion(1, { isNew: true });
+  store.changeQuestion(1, { conversation: 'a' });
+  store.changeQuestion(1, { answer: 'През **май**.' });
+  store.close();
+  store = openStore(folder);
+  assert.deepEqual(store.questions(50), [
+    { ...asked, isNew: true, conversation: 'a', answer: 'През **май**.' },
+  ]);
+  assert.equal(ask('А после?').number, 2);
+});
+
+test('the last questions come, the oldest first', () => {
+  ['едно', 'две', 'три'].forEach((question) => ask(question));
+  assert.deepEqual(
+    store.questions(2).map(({ number, question }) => [number, question]),
+    [
+      [2, 'две'],
+      [3, 'три'],
+    ],
+  );
+});
+
+test('the newest conversation is the last id that was told, whatever came after it', () => {
+  assert.equal(store.lastConversation(), null);
+  for (const id of ['a', 'b', null]) {
+    const { number } = ask('Кога садя?');
+    if (id !== null) {
+      store.changeQuestion(number, { conversation: id, failed: true });
+    }
+  }
+  assert.equal(store.lastConversation(), 'b');
+});
+
+test('the first answered question is found among all of them', () => {
+  assert.equal(store.firstAnswered(), null);
+  ['едно', 'две', 'три'].forEach((question) => ask(question));
+  store.changeQuestion(1, { failed: true });
+  assert.equal(store.firstAnswered(), null);
+  store.changeQuestion(3, { answer: 'Да.' });
+  store.changeQuestion(2, { answer: 'Не.' });
+  assert.equal(store.firstAnswered(), 2);
+});
+
+test('a change of a question leaves a field of a later release alone', () => {
+  const { number } = ask('Кога садя?');
+  const file = join(folder, 'garden.sqlite');
+  inFile(file, (database) =>
+    database.exec("UPDATE questions SET json = json_set(json, '$.photo', 'a.jpg')"),
+  );
+  store.changeQuestion(number, { failed: true });
+  const { json } = inFile(file, (database) =>
+    database.prepare('SELECT json FROM questions').get(),
+  ) as { json: string };
+  const { photo, failed } = JSON.parse(json) as { photo: string; failed: boolean };
+  assert.deepEqual({ photo, failed }, { photo: 'a.jpg', failed: true });
 });
 
 test('a missing folder is made for its owner alone, and one that exists stays as it is', () => {

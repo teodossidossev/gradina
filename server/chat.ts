@@ -1,0 +1,165 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { QUESTIONS_TOLD, type ChatQuestion } from '../shared/chat.ts';
+import { askCodex, type CodexCall, type CodexFailure } from './codex.ts';
+import type { KeptQuestion, QuestionChange, Store } from './store.ts';
+
+export interface ChatOptions {
+  // The folder of the data.
+  folder: string;
+  // What is started in the place of `codex`. Only the tests set this and the next one.
+  command?: readonly string[];
+  // How long an answer may take.
+  withinMs?: number;
+}
+
+export type ChatRefusal = 'closing' | 'no_garden' | 'busy';
+
+export interface GardenChat {
+  // The last questions, the oldest first.
+  questions(): ChatQuestion[];
+  // Keeps the question and starts the assistant, without waiting for its answer. The port is the one
+  // of this site.
+  ask(question: string, port: number): ChatQuestion | ChatRefusal;
+  // Ends the assistant. From then on nothing is started and nothing is written.
+  close(): void;
+}
+
+const ANSWER_WITHIN_MS = 3 * 60 * 1000;
+
+export function gardenChat(
+  store: Store,
+  { folder, command = ['codex'], withinMs = ANSWER_WITHIN_MS }: ChatOptions,
+): GardenChat {
+  const place = join(folder, 'assistant');
+  // The number of the question that this server is asking now. The file does not have it, so whatever
+  // ends the server, no question seems to wait after that.
+  let waiting: number | null = null;
+  // Settled once the program of the last question has ended, which may be after its answer.
+  let lastProgram = Promise.resolve();
+  const closing = new AbortController();
+
+  const told = (kept: KeptQuestion, firstAnswered: number | null): ChatQuestion => {
+    const { number, at, question, answer, isNew } = kept;
+    return {
+      number,
+      at,
+      question,
+      state: stateOf(kept, waiting === number),
+      answer,
+      newConversation: isNew && firstAnswered !== null && firstAnswered < number,
+    };
+  };
+
+  // Nobody waits for these writes, so their errors would end the server.
+  const write = (number: number, fields: QuestionChange): void => {
+    if (closing.signal.aborted) {
+      return;
+    }
+    try {
+      store.changeQuestion(number, fields);
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  // Settled once every program of the question has ended: with null when one has told an answer.
+  async function run(number: number, call: CodexCall): Promise<CodexFailure | null> {
+    try {
+      mkdirSync(place, { recursive: true, mode: 0o700 });
+      const failure = await askCodex(call);
+      if (failure === null || !failure.isLost) {
+        return failure;
+      }
+      console.error(`Question ${number} of the chat has lost its conversation: ${failure.reason}`);
+      if (performance.now() >= call.deadline) {
+        return failure;
+      }
+      return await askCodex({ ...call, conversation: null });
+    } catch (error) {
+      return { reason: String(error), isLost: false };
+    }
+  }
+
+  // Never rejects, because the next question waits for it.
+  async function answer(
+    { number, question }: KeptQuestion,
+    conversation: string | null,
+    port: number,
+    deadline: number,
+  ): Promise<void> {
+    // Written whole each time, because an earlier write may have failed.
+    let known: QuestionChange = {};
+    const learn = (fields: QuestionChange): void => {
+      known = { ...known, ...fields };
+      write(number, known);
+    };
+    const call: CodexCall = {
+      question,
+      conversation,
+      port,
+      folder: place,
+      command,
+      deadline,
+      signal: closing.signal,
+      // Not known before, because the program may be missing or the time may pass before its start.
+      onNewStart: () => learn({ isNew: true }),
+      onConversation: (id) => learn({ conversation: id }),
+      onAnswer: (text) => {
+        learn({ answer: text });
+        waiting = null;
+      },
+    };
+    const failure = await run(number, call);
+    // After an answer another question may be the one that waits.
+    if (failure === null || closing.signal.aborted) {
+      return;
+    }
+    console.error(`Question ${number} of the chat has no answer: ${failure.reason}`);
+    learn({ failed: true });
+    waiting = null;
+  }
+
+  return {
+    questions(): ChatQuestion[] {
+      const firstAnswered = store.firstAnswered();
+      return store.questions(QUESTIONS_TOLD).map((kept) => told(kept, firstAnswered));
+    },
+
+    ask(question: string, port: number): ChatQuestion | ChatRefusal {
+      if (closing.signal.aborted) {
+        return 'closing';
+      }
+      if (store.read().garden === null) {
+        return 'no_garden';
+      }
+      if (waiting !== null) {
+        return 'busy';
+      }
+      // Read before the question is kept, because nothing may fail between that and the start.
+      const conversation = store.lastConversation();
+      const firstAnswered = store.firstAnswered();
+      const kept = store.addQuestion({ question, assistant: 'codex' });
+      waiting = kept.number;
+      const deadline = performance.now() + withinMs;
+      // Two programs at once could write into the same conversation.
+      lastProgram = lastProgram.then(() => answer(kept, conversation, port, deadline));
+      return told(kept, firstAnswered);
+    },
+
+    close(): void {
+      closing.abort();
+      waiting = null;
+    },
+  };
+}
+
+function stateOf({ answer, failed }: KeptQuestion, isWaiting: boolean): ChatQuestion['state'] {
+  if (answer !== null) {
+    return 'answered';
+  }
+  if (failed) {
+    return 'failed';
+  }
+  return isWaiting ? 'waiting' : 'interrupted';
+}

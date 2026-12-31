@@ -1191,13 +1191,14 @@ describe('CropsPage', () => {
   it('stands third among the pages, and every way keeps the day and the bed', async () => {
     await open('/crops?day=2027-04-12&bed=crate-1');
     const ways = [...page.querySelectorAll('app-site-nav a')];
-    expect(ways.map(plain)).toEqual(['Карта', 'Календар', 'Зеленчуци', 'Записки']);
+    expect(ways.map(plain)).toEqual(['Карта', 'Календар', 'Зеленчуци', 'Записки', 'Чат']);
     expect(textsOf('app-site-nav [aria-current="page"]')).toEqual(['Зеленчуци']);
     expect(ways.map((way) => way.getAttribute('href'))).toEqual([
       '/?day=2027-04-12&bed=crate-1',
       '/calendar?day=2027-04-12&bed=crate-1',
       '/crops?day=2027-04-12&bed=crate-1',
       '/notes?day=2027-04-12&bed=crate-1',
+      '/chat?day=2027-04-12&bed=crate-1',
     ]);
   });
 

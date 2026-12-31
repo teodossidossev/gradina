@@ -1,0 +1,726 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from 'node:fs';
+import { request, type OutgoingHttpHeaders, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import type { ChatQuestion, Conversation } from '../shared/chat.ts';
+import type { Garden } from '../shared/garden.ts';
+import type { ChatOptions } from './chat.ts';
+import type { LeftBehind, Start } from './fake-codex.ts';
+import { siteServer } from './http.ts';
+import { openStore, type QuestionChange, type Store } from './store.ts';
+
+const SAMPLE = JSON.parse(
+  readFileSync(new URL('../samples/garden.json', import.meta.url), 'utf8'),
+) as Garden;
+const FAKE = fileURLToPath(new URL('./fake-codex.ts', import.meta.url));
+
+const TAILNET = 'garden.example.ts.net';
+const JSON_BODY = { 'content-type': 'application/json' };
+const OWNER = { host: TAILNET, 'tailscale-user-login': 'owner@example.com' };
+const GUEST = { host: TAILNET, 'tailscale-user-login': 'guest@example.com' };
+
+let parent: string;
+let folder: string;
+let journal: string;
+let store: Store;
+let server: Server;
+
+// The site tells its log about every question without an answer.
+mock.method(console, 'error', () => undefined);
+
+beforeEach(async () => {
+  parent = realpathSync(mkdtempSync(join(tmpdir(), 'gradina-')));
+  folder = join(parent, 'data');
+  journal = join(parent, 'starts.jsonl');
+  await openSite();
+  store.importGarden(SAMPLE, { who: { login: null, name: 'този компютър' }, replace: false });
+});
+
+afterEach(async () => {
+  await closeSite();
+  rmSync(parent, { recursive: true });
+});
+
+async function openSite(options: Partial<ChatOptions> = {}): Promise<void> {
+  store = openStore(folder);
+  const command = [process.execPath, FAKE, journal];
+  server = siteServer({
+    web: parent,
+    store,
+    hosts: [TAILNET],
+    owners: ['owner@example.com'],
+    chat: { folder, command, ...options },
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+}
+
+// As `main.ts` does it.
+async function closeSite(): Promise<void> {
+  if (server.listening) {
+    await new Promise((resolve) => server.close(resolve));
+    store.close();
+  }
+}
+
+async function reopenSite(options: Partial<ChatOptions> = {}): Promise<void> {
+  await closeSite();
+  await openSite(options);
+}
+
+const port = (): number => (server.address() as AddressInfo).port;
+
+interface Answer {
+  status: number | undefined;
+  body: unknown;
+}
+
+// Begins a request. Its body is still to be sent.
+function begin(method: string, headers: OutgoingHttpHeaders) {
+  const asked = request({
+    host: '127.0.0.1',
+    port: port(),
+    method,
+    path: '/api/chat',
+    // One connection for each request, because one that is kept holds up the end of the server.
+    agent: false,
+    headers: { host: 'localhost', ...headers },
+  });
+  const answer = new Promise<Answer>((resolve, reject) => {
+    asked.on('error', reject).on('response', (response) => {
+      response.toArray().then((chunks: Buffer[]) => {
+        resolve({
+          status: response.statusCode,
+          body: JSON.parse(Buffer.concat(chunks).toString()),
+        });
+      }, reject);
+    });
+  });
+  return { asked, answer };
+}
+
+function send(body: string, headers: OutgoingHttpHeaders = {}): Promise<Answer> {
+  const { asked, answer } = begin('POST', { ...JSON_BODY, ...headers });
+  asked.end(body);
+  return answer;
+}
+
+const ask = (question: unknown, headers: OutgoingHttpHeaders = {}): Promise<Answer> =>
+  send(JSON.stringify({ question }), headers);
+
+async function read(headers: OutgoingHttpHeaders = {}): Promise<Conversation> {
+  const { asked, answer } = begin('GET', headers);
+  asked.end();
+  const { status, body } = await answer;
+  assert.equal(status, 200);
+  return body as Conversation;
+}
+
+const refusalOf = async (answer: Promise<Answer>): Promise<unknown[]> => {
+  const { status, body } = await answer;
+  return [status, (body as { error?: string }).error];
+};
+
+// Waits for something that another process does.
+async function until<T>(look: () => T | undefined | Promise<T | undefined>): Promise<T> {
+  // Not with `performance`, whose clock some tests hold.
+  const end = Date.now() + 20_000;
+  while (Date.now() < end) {
+    const found = await look();
+    if (found !== undefined) {
+      return found;
+    }
+    await pause(20);
+  }
+  return assert.fail('it did not happen in time');
+}
+
+const newest = async (): Promise<ChatQuestion> =>
+  (await read()).questions.at(-1) ?? assert.fail('there is no question');
+
+// Asks, and gives the question when it waits no more.
+async function askToTheEnd(question: string): Promise<ChatQuestion> {
+  const { status, body } = await ask(question);
+  assert.equal(status, 200, JSON.stringify(body));
+  return until(async () => {
+    const asked = await newest();
+    return asked.state === 'waiting' ? undefined : asked;
+  });
+}
+
+const entries = (): (Start | LeftBehind)[] =>
+  existsSync(journal)
+    ? readFileSync(journal, 'utf8')
+        .split('\n')
+        .slice(0, -1)
+        .map((line) => JSON.parse(line) as Start | LeftBehind)
+    : [];
+const starts = (): Start[] => entries().filter((entry) => 'args' in entry);
+const lastStart = (): Start => starts().at(-1) ?? assert.fail('it was never started');
+const childLeft = (): number | undefined =>
+  entries().find((entry): entry is LeftBehind => 'child' in entry)?.child;
+
+const resumedIn = ({ args }: Start): string | undefined =>
+  args[1] === 'resume' ? args.at(-2) : undefined;
+const askedIn = ({ args }: Start): string =>
+  (args.at(-1) ?? '').split('\n\n').slice(1).join('\n\n');
+
+// A process that nobody has asked about its end yet still has its number.
+const isGone = (pid: number): true | undefined => {
+  const { stdout } = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  return stdout.trim() === '' || stdout.startsWith('Z') ? true : undefined;
+};
+
+// Asks the file itself, beside the server.
+function inFile(sql: string): Record<string, unknown>[] {
+  const database = new DatabaseSync(join(folder, 'garden.sqlite'));
+  try {
+    return database.prepare(sql).all();
+  } finally {
+    database.close();
+  }
+}
+
+test('a question is answered at once as waiting, and later the conversation has its answer', async () => {
+  const { status, body } = await ask('Кога садя?', OWNER);
+  assert.equal(status, 200);
+  const waiting = body as ChatQuestion;
+  assert.deepEqual(waiting, {
+    number: 1,
+    at: new Date(waiting.at).toISOString(),
+    question: 'Кога садя?',
+    state: 'waiting',
+    answer: null,
+    newConversation: false,
+  });
+  const answered = await until(async () => {
+    const asked = await newest();
+    return asked.state === 'waiting' ? undefined : asked;
+  });
+  // The message before it, „Ще проверя…“, is left out.
+  assert.deepEqual(answered, {
+    ...waiting,
+    state: 'answered',
+    answer: `Отговор на:${String.fromCodePoint(0x2028)}Кога садя?`,
+  });
+});
+
+test('the second question goes on with the conversation, also after the site was opened anew', async () => {
+  await askToTheEnd('Кога садя?');
+  const [{ id }] = inFile("SELECT json ->> '$.conversation' AS id FROM questions") as [
+    { id: string },
+  ];
+  await askToTheEnd('А после?');
+  await reopenSite();
+  const { newConversation } = await askToTheEnd('А накрая?');
+  assert.deepEqual(starts().map(resumedIn), [undefined, id, id]);
+  assert.equal(newConversation, false);
+});
+
+test('the program is started with the settings of the site alone, and only its last words are of the question', async () => {
+  await askToTheEnd('--help $(id) "Кога"\n\nсадя?');
+  await askToTheEnd('А после?');
+  const settings = [
+    '--ignore-user-config --ignore-rules --skip-git-repo-check --web-search live --effort low',
+    '-m gpt-6.2-sol --json',
+    `-c mcp_servers.gradina.url="http://127.0.0.1:${port()}/mcp"`,
+    '-c mcp_servers.gradina.required=true',
+    '-c mcp_servers.gradina.default_tools_approval_mode="approve"',
+    '-c approval_policy="never" -c sandbox_mode="read-only"',
+    '--disable shell_tool --disable unified_exec --disable apps --disable plugins',
+    '--disable remote_plugin --disable browser_use --disable browser_use_external',
+    '--disable in_app_browser --disable computer_use --disable image_generation',
+    '--disable multi_agent --disable goals --disable hooks --disable fast_mode',
+    '--disable ultrafast_mode --disable sleep_tool --disable tool_suggest',
+    '--disable workspace_dependencies',
+  ]
+    .join(' ')
+    .split(' ');
+  const [first, second] = starts() as [Start, Start];
+  assert.deepEqual(first.args.slice(0, -1), ['exec', ...settings]);
+  assert.equal(askedIn(first), '--help $(id) "Кога"\n\nсадя?');
+  assert.match(first.args.at(-1) ?? '', /^You answer the owner/);
+  assert.deepEqual(second.args.slice(0, -2), ['exec', 'resume', ...settings]);
+});
+
+test('the program runs in a folder of its own, beside Node, without input and without keys', async (t) => {
+  const before = { ...process.env };
+  t.after(() => {
+    for (const name of ['OPENAI_API_KEY', 'CODEX_API_KEY']) {
+      if (before[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = before[name];
+      }
+    }
+  });
+  process.env['OPENAI_API_KEY'] = 'made-up';
+  process.env['CODEX_API_KEY'] = 'made-up';
+  await askToTheEnd('Кога садя?');
+  await askToTheEnd('А после?');
+  for (const { input, folder: own, keys, path } of starts()) {
+    assert.equal(input, '');
+    assert.equal(own, join(folder, 'assistant'));
+    assert.deepEqual(keys, []);
+    assert.equal(path?.split(delimiter)[0], dirname(process.execPath));
+  }
+  assert.equal(statSync(join(folder, 'assistant')).mode & 0o777, 0o700);
+});
+
+test('a guest reads the conversation and may not ask', async () => {
+  await askToTheEnd('Кога садя?');
+  const { questions, owner } = await read(GUEST);
+  assert.equal(owner, false);
+  assert.deepEqual(questions, (await read(OWNER)).questions);
+  assert.equal((await read(OWNER)).owner, true);
+  assert.deepEqual(await refusalOf(ask('А после?', GUEST)), [403, 'forbidden']);
+  assert.equal((await read()).questions.length, 1);
+});
+
+test('a question from a foreign page or of another type is refused before its body is read', async () => {
+  for (const headers of [
+    { ...GUEST, ...JSON_BODY },
+    { ...JSON_BODY, origin: 'https://evil.example' },
+    { 'content-type': 'text/plain' },
+    {},
+  ]) {
+    const { asked, answer } = begin('POST', { 'content-length': 100, ...headers });
+    asked.flushHeaders();
+    assert.deepEqual(await refusalOf(answer), [403, 'forbidden']);
+    asked.destroy();
+  }
+  assert.deepEqual((await read()).questions, []);
+});
+
+test('a body that is too large is refused, whatever is in it', async () => {
+  assert.deepEqual(await refusalOf(ask('щ'.repeat(1024 * 1024))), [413, 'too_large']);
+});
+
+test('only an object with the question alone is a question', async () => {
+  for (const body of [
+    '{"question": "Кога садя?"',
+    '',
+    '{}',
+    '{"question": 5}',
+    '{"question": null}',
+    '{"question": ["Кога садя?"]}',
+    '{"question": "Кога садя?", "photo": null}',
+    '"Кога садя?"',
+    '["Кога садя?"]',
+    'null',
+  ]) {
+    assert.deepEqual(await refusalOf(send(body)), [400, 'bad_request'], body);
+  }
+  assert.deepEqual((await read()).questions, []);
+});
+
+test('an empty question is refused, and one with more than 2000 characters', async () => {
+  for (const question of ['', ' \n ', 'щ'.repeat(2001)]) {
+    assert.deepEqual(await refusalOf(ask(question)), [400, 'bad_request']);
+  }
+  const longest = 'щ'.repeat(2000);
+  assert.equal((await askToTheEnd(longest)).question, longest);
+});
+
+test('the spaces around a question go before it is kept and asked', async () => {
+  const { question } = await askToTheEnd('\n  Кога садя? \n');
+  assert.equal(question, 'Кога садя?');
+  assert.equal(askedIn(lastStart()), 'Кога садя?');
+});
+
+test('without a garden nothing is kept or asked, and the conversation is still told', async () => {
+  await askToTheEnd('Кога садя?');
+  store.undo(1, { who: { login: null, name: 'този компютър' }, via: 'site' });
+  assert.deepEqual(await refusalOf(ask('А после?')), [404, 'no_garden']);
+  const { questions, owner } = await read();
+  assert.equal(questions.length, 1);
+  assert.equal(owner, true);
+  assert.equal(starts().length, 1);
+});
+
+test('a second question is refused while one waits, and is not kept', async () => {
+  await ask('[hang]');
+  assert.deepEqual(await refusalOf(ask('А после?')), [409, 'busy']);
+  const { questions } = await read();
+  assert.deepEqual(
+    questions.map(({ question, state }) => [question, state]),
+    [['[hang]', 'waiting']],
+  );
+});
+
+for (const [words, question] of [
+  ['a turn that failed', '[turn-failed]'],
+  ['an end without the end of a turn', '[no-turn]'],
+  ['a turn without a message', '[no-message]'],
+  ['a program that cannot take the question', 'Кога\0садя?'],
+] as const) {
+  test(`${words} is a failed question, and the next one can be asked`, async () => {
+    const { state, answer } = await askToTheEnd(question);
+    assert.deepEqual([state, answer], ['failed', null]);
+    assert.equal((await askToTheEnd('А после?')).state, 'answered');
+    assert.deepEqual(
+      (await read()).questions.map((one) => one.state),
+      ['failed', 'answered'],
+    );
+  });
+}
+
+for (const [question, reason] of [
+  ['[turn-failed]', /The model is overloaded\./],
+  ['[no-message]', /completed without a message/],
+] as const) {
+  test(`the reason of a failure goes to the log and not to the page: ${question}`, async (t) => {
+    const log = t.mock.method(console, 'error', () => undefined);
+    await askToTheEnd(question);
+    assert.match(String(log.mock.calls[0]?.arguments[0]), reason);
+    assert.doesNotMatch(JSON.stringify(await read()), reason);
+  });
+}
+
+test('a program that is missing is a failed question', async () => {
+  await reopenSite({ command: [join(parent, 'no-such-program')] });
+  assert.equal((await askToTheEnd('Кога садя?')).state, 'failed');
+  assert.equal((await askToTheEnd('А после?')).state, 'failed');
+});
+
+test('a program that takes too long is ended with the process that it has started, and the next one can be asked', async () => {
+  await reopenSite({ withinMs: 2000 });
+  assert.equal((await askToTheEnd('[hang]')).state, 'failed');
+  const child = childLeft() ?? assert.fail('it had no time to start a process');
+  await until(() => isGone(lastStart().pid));
+  await until(() => isGone(child));
+  assert.equal((await askToTheEnd('А после?')).state, 'answered');
+});
+
+test('an answer does not wait for a process that the program leaves behind, and that one is ended', async () => {
+  const { state, answer } = await askToTheEnd('[leave-child]');
+  assert.deepEqual([state, answer], ['answered', 'Отговор.']);
+  await until(() => isGone(childLeft() ?? assert.fail('it left no process')));
+});
+
+test('an answer that is complete counts at once, also when the program does not end by itself', async () => {
+  const { state, answer } = await askToTheEnd('[hang-complete]');
+  assert.deepEqual([state, answer], ['answered', 'Отговор.']);
+  assert.equal(isGone(lastStart().pid), undefined);
+  await until(() => isGone(lastStart().pid));
+});
+
+test('an answer that is complete outlives a site that closes before the program has ended', async () => {
+  await askToTheEnd('[hang-complete]');
+  const { pid } = lastStart();
+  assert.equal(isGone(pid), undefined);
+  await closeSite();
+  await until(() => isGone(pid));
+
+  await openSite();
+  const { state, answer } = await newest();
+  assert.deepEqual([state, answer], ['answered', 'Отговор.']);
+});
+
+test('a question after a complete answer waits until the program before it has ended', async () => {
+  await askToTheEnd('[hang-complete]');
+  const { pid } = lastStart();
+  assert.equal(((await ask('А после?')).body as ChatQuestion).state, 'waiting');
+  assert.deepEqual(await refusalOf(ask('А накрая?')), [409, 'busy']);
+  assert.equal(starts().length, 1);
+  await until(() => (starts().length === 2 ? true : undefined));
+  assert.equal(isGone(pid), true);
+  await until(async () => ((await newest()).state === 'answered' ? true : undefined));
+  assert.notEqual(resumedIn(lastStart()), undefined);
+});
+
+test('a question that waits for the end of the program before it is never asked when the site closes', async () => {
+  await askToTheEnd('[hang-complete]');
+  await ask('А после?');
+  await closeSite();
+  await openSite();
+  assert.equal((await newest()).state, 'interrupted');
+  await askToTheEnd('А накрая?');
+  assert.deepEqual(starts().map(askedIn), ['[hang-complete]', 'А накрая?']);
+});
+
+// Holds the clock of the site, so that time passes there without its timers, as it does while
+// something else keeps the server busy.
+function holdClock(t: TestContext): { pass: (ms: number) => void } {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  return { pass: (ms) => (now += ms) };
+}
+
+// Does something between the loss of a conversation and the new start.
+function onLoss(t: TestContext, act: () => void): void {
+  t.mock.method(console, 'error', (words: unknown) => {
+    if (String(words).includes('has lost its conversation')) {
+      act();
+    }
+  });
+}
+
+for (const [ms, end] of [
+  [179_999, 'answered'],
+  [180_000, 'failed'],
+  [180_001, 'failed'],
+] as const) {
+  test(`an answer after ${ms} ms is ${end}, also when the timer is late`, async (t) => {
+    const clock = holdClock(t);
+    const change = store.changeQuestion.bind(store);
+    // The first write with the id, which comes before the answer.
+    t.mock.method(store, 'changeQuestion', (...write: Parameters<Store['changeQuestion']>) => {
+      const { conversation, answer, failed } = write[1];
+      if (conversation !== undefined && answer === undefined && failed === undefined) {
+        clock.pass(ms);
+      }
+      change(...write);
+    });
+    const { state, answer } = await askToTheEnd('[at-once]');
+    assert.deepEqual([state, answer], [end, end === 'answered' ? 'Отговор.' : null]);
+    await until(() => isGone(lastStart().pid));
+  });
+}
+
+for (const [ms, end, isAskedAnew] of [
+  [120_000, 'answered', true],
+  // It begins, but has only one millisecond.
+  [179_999, 'failed', true],
+  [180_000, 'failed', false],
+  [180_001, 'failed', false],
+] as const) {
+  test(`a conversation that is lost after ${ms} ms is ${isAskedAnew ? '' : 'not '}asked anew, also when the timer is late`, async (t) => {
+    await askToTheEnd('Кога садя?');
+    const clock = holdClock(t);
+    onLoss(t, () => clock.pass(ms));
+    const { state, newConversation } = await askToTheEnd('[lost]');
+    assert.deepEqual([state, newConversation], [end, isAskedAnew]);
+    if (!isAskedAnew) {
+      assert.equal(starts().length, 2);
+    }
+  });
+}
+
+test('a lost conversation whose time passes just before the new start is not told as a new one', async (t) => {
+  await askToTheEnd('Кога садя?');
+  // The first look at the time after the loss still finds a millisecond, and every later one none.
+  let looksAfterLoss: number | undefined;
+  t.mock.method(performance, 'now', () => {
+    if (looksAfterLoss === undefined) {
+      return 0;
+    }
+    looksAfterLoss += 1;
+    return looksAfterLoss === 1 ? 179_999 : 180_000;
+  });
+  onLoss(t, () => (looksAfterLoss = 0));
+  const { state, newConversation } = await askToTheEnd('[lost]');
+  assert.deepEqual([state, newConversation], ['failed', false]);
+  assert.equal(starts().length, 2);
+});
+
+test('a lost conversation whose program is gone before the new start is not told as a new one', async (t) => {
+  const program = join(parent, 'program');
+  symlinkSync(process.execPath, program);
+  await reopenSite({ command: [program, FAKE, journal] });
+  await askToTheEnd('Кога садя?');
+  onLoss(t, () => rmSync(program));
+  const { state, newConversation } = await askToTheEnd('[lost]');
+  assert.deepEqual([state, newConversation], ['failed', false]);
+  assert.equal(starts().length, 2);
+});
+
+test('a question whose time has passed before its start is not asked', async (t) => {
+  await askToTheEnd('[hang-complete]');
+  const clock = holdClock(t);
+  await ask('А после?');
+  clock.pass(180_000);
+  await until(async () => ((await newest()).state === 'failed' ? true : undefined));
+  assert.equal(starts().length, 1);
+});
+
+for (const question of ['[lost]', '[lost-event]', '[lost-turn]']) {
+  test(`a conversation that Codex has lost begins anew with the same question: ${question}`, async () => {
+    await askToTheEnd('Кога садя?');
+    const { state, answer, newConversation } = await askToTheEnd(question);
+    assert.deepEqual([state, answer, newConversation], ['answered', 'Отговор.', true]);
+    assert.deepEqual(starts().map(askedIn), ['Кога садя?', question, question]);
+    const [, resumed, again] = starts() as [Start, Start, Start];
+    assert.notEqual(resumedIn(resumed), undefined);
+    assert.equal(resumedIn(again), undefined);
+
+    // The next one goes on with the new conversation.
+    assert.equal((await askToTheEnd('А после?')).newConversation, false);
+    const ids = inFile("SELECT json ->> '$.conversation' AS id FROM questions").map(({ id }) => id);
+    assert.equal(ids[2], ids[1]);
+    assert.notEqual(ids[1], ids[0]);
+  });
+}
+
+test('both tries of a lost conversation have one time together', async () => {
+  await reopenSite({ withinMs: 2000 });
+  await askToTheEnd('Кога садя?');
+  const { state, newConversation } = await askToTheEnd('[lost-hang]');
+  assert.deepEqual([state, newConversation], ['failed', true]);
+  assert.equal(starts().length, 3);
+});
+
+test('a lost conversation is asked anew only once', async () => {
+  await askToTheEnd('Кога садя?');
+  assert.equal((await askToTheEnd('[lost-always]')).state, 'failed');
+  assert.equal(starts().length, 3);
+});
+
+test('a new conversation is never taken for a lost one', async () => {
+  assert.equal((await askToTheEnd('[lost-always]')).state, 'failed');
+  assert.equal(starts().length, 1);
+});
+
+test('a conversation that fails after it was found is not asked twice', async () => {
+  await askToTheEnd('Кога садя?');
+  const { state, newConversation } = await askToTheEnd('[lost-late]');
+  assert.deepEqual([state, newConversation], ['failed', false]);
+  assert.equal(starts().length, 2);
+});
+
+test('a login that has ended is no lost conversation, and the next question goes on with the same', async () => {
+  await askToTheEnd('Кога садя?');
+  const { state, newConversation } = await askToTheEnd('[login]');
+  assert.deepEqual([state, newConversation], ['failed', false]);
+  assert.equal(starts().length, 2);
+  await askToTheEnd('А после?');
+  const [, failed, next] = starts() as [Start, Start, Start];
+  assert.notEqual(resumedIn(failed), undefined);
+  assert.equal(resumedIn(next), resumedIn(failed));
+});
+
+test('the id of a conversation is kept also when its question fails', async () => {
+  await askToTheEnd('[turn-failed]');
+  await askToTheEnd('А после?');
+  const [{ id }] = inFile("SELECT json ->> '$.conversation' AS id FROM questions") as [
+    { id: string },
+  ];
+  assert.equal(resumedIn(lastStart()), id);
+});
+
+test('a new conversation after failed questions alone forgets nothing', async () => {
+  assert.equal((await askToTheEnd('[login]')).newConversation, false);
+  assert.equal((await askToTheEnd('Кога садя?')).newConversation, false);
+  assert.deepEqual(starts().map(resumedIn), [undefined, undefined]);
+});
+
+const keep = (question: string, fields: QuestionChange): void => {
+  const { number } = store.addQuestion({ question, assistant: 'codex' });
+  store.changeQuestion(number, fields);
+};
+
+const keptAsNew = (): unknown[] =>
+  inFile("SELECT json ->> '$.isNew' AS isNew FROM questions").map(({ isNew }) => isNew);
+
+test('a question whose program is missing is not kept as a new conversation, and the next one that starts is', async () => {
+  // An answer whose conversation was never told, so that the next question has none to go on with.
+  keep('Кога садя?', { answer: 'През май.' });
+  await reopenSite({ command: [join(parent, 'no-such-program')] });
+  const { state, newConversation } = await askToTheEnd('А после?');
+  assert.deepEqual([state, newConversation], ['failed', false]);
+  assert.deepEqual(keptAsNew(), [0, 0]);
+
+  await reopenSite();
+  assert.equal((await askToTheEnd('А накрая?')).newConversation, true);
+  assert.deepEqual(keptAsNew(), [0, 0, 1]);
+});
+
+test('a question whose time has passed before its start is not kept as a new conversation', async (t) => {
+  keep('Кога садя?', { answer: 'През май.' });
+  // Only the first look at the time, which sets the limit, comes before it.
+  let looks = 0;
+  t.mock.method(performance, 'now', () => (looks++ === 0 ? 0 : 180_000));
+  const { state, newConversation } = await askToTheEnd('А после?');
+  assert.deepEqual([state, newConversation], ['failed', false]);
+  assert.deepEqual(keptAsNew(), [0, 0]);
+  assert.deepEqual(starts(), []);
+});
+
+test('a new conversation is told also when the only answer is older than what the page shows', async () => {
+  keep('Кога садя?', { answer: 'През май.', conversation: 'a' });
+  for (let number = 2; number <= 51; number++) {
+    keep(`Въпрос ${number}`, { failed: true });
+  }
+  assert.equal((await askToTheEnd('[lost]')).newConversation, true);
+  const { questions } = await read();
+  assert.ok(questions.slice(0, -1).every(({ answer }) => answer === null));
+});
+
+test('of 51 questions the last 50 are told, the oldest first', async () => {
+  for (let number = 1; number <= 51; number++) {
+    keep(`Въпрос ${number}`, { answer: `Отговор ${number}` });
+  }
+  const { questions } = await read();
+  assert.deepEqual(
+    questions.map(({ number }) => number),
+    Array.from({ length: 50 }, (_, index) => index + 2),
+  );
+  assert.equal(inFile('SELECT number FROM questions').length, 51);
+});
+
+test('a site that closes ends the program with the process that it has started, and the next one tells the question as interrupted', async () => {
+  await ask('[hang]');
+  const child = await until(childLeft);
+  await closeSite();
+  await until(() => isGone(lastStart().pid));
+  await until(() => isGone(child));
+
+  await openSite();
+  const { state, answer } = await newest();
+  assert.deepEqual([state, answer], ['interrupted', null]);
+  assert.equal((await askToTheEnd('А после?')).state, 'answered');
+});
+
+test('a site that is closing takes no question', async () => {
+  const heard = once(server, 'request');
+  const body = JSON.stringify({ question: 'Кога садя?' });
+  const { asked, answer } = begin('POST', JSON_BODY);
+  asked.write(body.slice(0, 5));
+  await heard;
+  const closed = new Promise((resolve) => server.close(resolve));
+  asked.end(body.slice(5));
+  assert.deepEqual(await refusalOf(answer), [503, 'closing']);
+  await closed;
+  assert.deepEqual(store.questions(50), []);
+  store.close();
+  assert.deepEqual(starts(), []);
+});
+
+test('a question that cannot be kept is not asked', async () => {
+  inFile(
+    "CREATE TRIGGER refused BEFORE INSERT ON questions BEGIN SELECT RAISE(ABORT, 'refused'); END",
+  );
+  assert.deepEqual(await refusalOf(ask('Кога садя?')), [500, 'internal']);
+  assert.deepEqual((await read()).questions, []);
+  assert.deepEqual(starts(), []);
+});
+
+test('an answer that cannot be written leaves an interrupted question, and the next one can be asked', async () => {
+  inFile(
+    "CREATE TRIGGER refused BEFORE UPDATE ON questions BEGIN SELECT RAISE(ABORT, 'refused'); END",
+  );
+  assert.equal((await askToTheEnd('Кога садя?')).state, 'interrupted');
+  inFile('DROP TRIGGER refused');
+  assert.equal((await askToTheEnd('А после?')).state, 'answered');
+});
+
+test('another program that opens the file changes nothing of a question that waits', async () => {
+  await ask('[hang]');
+  openStore(folder).close();
+  assert.equal((await newest()).state, 'waiting');
+});

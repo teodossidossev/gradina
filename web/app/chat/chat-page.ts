@@ -1,0 +1,181 @@
+import {
+  afterRenderEffect,
+  Component,
+  computed,
+  DestroyRef,
+  effect,
+  ElementRef,
+  inject,
+  signal,
+  viewChildren,
+  ViewEncapsulation,
+} from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router } from '@angular/router';
+import { checkQuestion, LONGEST_QUESTION, type QuestionState } from '../../../shared/chat.ts';
+import { GardenData } from '../garden/garden-data';
+import { partsOf } from '../notes/markdown';
+import { SiteNav } from '../site-nav';
+import { ChatData } from './chat-data';
+
+const WORDS: Record<Exclude<QuestionState, 'answered'>, string> = {
+  waiting: 'Мисли…',
+  failed: 'Помощникът не успя да отговори.',
+  interrupted: 'Сайтът се рестартира, преди да дойде отговорът.',
+};
+const ANSWER_HAS_COME = 'Отговорът дойде.';
+
+// The questions to the assistant with their answers, and for an owner the field of the next one.
+@Component({
+  selector: 'app-chat-page',
+  imports: [SiteNav],
+  providers: [ChatData],
+  templateUrl: './chat-page.html',
+  styleUrls: ['../notes/markdown.css', './chat-page.css'],
+  // What comes through `[innerHTML]` has none of the attributes that Angular's own scopes need.
+  encapsulation: ViewEncapsulation.None,
+})
+export class ChatPage {
+  private readonly router = inject(Router);
+  private readonly garden = inject(GardenData);
+  private readonly data = inject(ChatData);
+
+  private readonly query = toSignal(inject(ActivatedRoute).queryParamMap, { requireSync: true });
+  // Where the reader stood on the map.
+  protected readonly position = computed(() => ({
+    day: this.query().get('day'),
+    bed: this.query().get('bed'),
+  }));
+  private readonly address = computed(() => {
+    this.query();
+    return this.router.url.split('#', 1)[0] ?? '';
+  });
+
+  protected readonly state = this.data.state;
+  protected readonly isOwner = this.data.isOwner;
+  protected readonly isBusy = this.data.isBusy;
+  protected readonly unsent = this.data.unsent;
+  protected readonly hasNoGarden = computed(() => this.garden.state() === 'absent');
+  protected readonly canAsk = computed(() => this.isOwner() && !this.hasNoGarden());
+  protected readonly isEmpty = computed(() => this.data.questions()?.length === 0);
+
+  protected readonly exchanges = computed(() => {
+    const questions = this.data.questions() ?? [];
+    return questions.map(({ number, question, state, answer, newConversation }, index) => ({
+      number,
+      question,
+      newConversation,
+      words: state === 'answered' ? null : WORDS[state],
+      parts: answer === null ? [] : partsBelow(answer, this.address()),
+      isRepeatable:
+        index === questions.length - 1 && (state === 'failed' || state === 'interrupted'),
+    }));
+  });
+
+  protected readonly draft = signal('');
+  protected readonly problem = computed(() => checkQuestion(this.draft()).problem);
+
+  protected readonly longest = LONGEST_QUESTION;
+
+  // What a screen reader is told when a question that waited does so no more. With its number, because
+  // the same words of the next question are news only in an element of their own.
+  protected readonly news = signal<{ number: number; words: string }[]>([]);
+  // The number of the question whose end is still to be told.
+  private waited: number | null = null;
+  private readonly rows = viewChildren<ElementRef<HTMLElement>>('row');
+  // Whether a question from this page has just been kept.
+  private readonly isJustAsked = signal(false);
+
+  constructor() {
+    effect(() => {
+      const questions = this.data.questions() ?? [];
+      const ended = questions.find(
+        ({ number, state }) => number === this.waited && state !== 'waiting',
+      );
+      if (ended !== undefined) {
+        const words = ended.state === 'answered' ? ANSWER_HAS_COME : WORDS[ended.state];
+        this.news.set([{ number: ended.number, words }]);
+      }
+      this.waited = questions.find(({ state }) => state === 'waiting')?.number ?? null;
+    });
+    let isOpened = false;
+    const left = inject(DestroyRef);
+    afterRenderEffect(() => {
+      const isJustAsked = this.isJustAsked();
+      if (this.data.questions() === null || (isOpened && !isJustAsked)) {
+        return;
+      }
+      isOpened = true;
+      this.isJustAsked.set(false);
+      goToEnd();
+      // The letters of the site may come only now, and be of another height than those before them.
+      void document.fonts?.ready.then(() => left.destroyed || goToEnd());
+      if (isJustAsked && isFocusLost()) {
+        this.rows().at(-1)?.nativeElement.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  protected write(event: Event): void {
+    this.draft.set((event.target as HTMLTextAreaElement).value);
+  }
+
+  protected press(event: KeyboardEvent): void {
+    // While a word is composed, Enter only chooses it.
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      this.send(event);
+    }
+  }
+
+  protected send(event: Event): void {
+    event.preventDefault();
+    const text = this.draft();
+    const { question } = checkQuestion(text);
+    if (question !== null) {
+      this.ask(question, () => this.draft.update((now) => (now === text ? '' : now)));
+    }
+  }
+
+  protected askAgain(question: string): void {
+    this.ask(question, () => undefined);
+  }
+
+  private ask(question: string, onKept: () => void): void {
+    this.data.ask(question, () => {
+      onKept();
+      this.news.set([]);
+      // After a sending without an answer the page may see the question only when it has its own.
+      this.waited = this.data.questions()?.at(-1)?.number ?? null;
+      this.isJustAsked.set(true);
+    });
+  }
+
+  protected readAgain(): void {
+    this.data.read();
+  }
+}
+
+const goToEnd = (): void =>
+  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+
+// Whether the button that had the focus is gone or cannot be pressed any more.
+const isFocusLost = (): boolean =>
+  document.activeElement === null || document.activeElement.matches('body, :disabled');
+
+// The parts of an answer with their headings below the question, which is an `h2`, and below the title
+// of the part, which is an `h3`.
+function partsBelow(answer: string, address: string) {
+  return partsOf(answer, address).map(({ id, title, html }) => ({
+    id,
+    title,
+    html: lowered(html, title === null ? 3 : 4),
+  }));
+}
+
+// `partsOf` writes no other `<` than those of its tags, so a text cannot be taken for a heading.
+function lowered(html: string, highest: number): string {
+  return html.replace(/(<\/?h)([2-6])>/g, (_, tag: string, level: string) => {
+    const below = Math.min(Math.max(Number(level) + 1, highest), 6);
+    return `${tag}${below}>`;
+  });
+}

@@ -34,7 +34,7 @@ const LEAST_LISTED_PARTS = 3;
   selector: 'app-notes-page',
   imports: [NgTemplateOutlet, RouterLink, SiteNav],
   templateUrl: './notes-page.html',
-  styleUrl: './notes-page.css',
+  styleUrls: ['./markdown.css', './notes-page.css'],
   // What comes through `[innerHTML]` has none of the attributes that Angular's own scopes need.
   encapsulation: ViewEncapsulation.None,
 })

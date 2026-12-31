@@ -104,8 +104,8 @@ test('the keyboard alone changes the day, ticks a work, opens its note and goes 
   await page.goto('/calendar?day=2027-08-24');
   await expect(strip(page)).toBeVisible();
 
-  // The four links to the pages and the three buttons of the top come first.
-  for (let before = 7; before > 0; before--) {
+  // The five links to the pages and the three buttons of the top come first.
+  for (let before = 8; before > 0; before--) {
     await page.keyboard.press('Tab');
   }
   await page.keyboard.press('Tab');

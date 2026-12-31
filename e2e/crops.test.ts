@@ -47,7 +47,7 @@ test('the way from the map keeps the day and the bed, and the keyboard opens a c
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^\s*Зеленчуци\s+2027\s*$/);
 
   // The last link of the navigation comes before the first crop.
-  await page.getByRole('link', { name: 'Записки' }).focus();
+  await page.getByRole('link', { name: 'Чат' }).focus();
   await page.keyboard.press('Tab');
   const tomato = page.getByRole('button', { name: 'Домат' });
   await expect(tomato).toBeFocused();
@@ -296,7 +296,7 @@ for (const width of [1440, 390, 360]) {
       expect(await sidewaysOf(page)).toBe(0);
 
       const links = page.getByRole('navigation', { name: 'Страници' }).getByRole('link');
-      await expect(links).toHaveCount(4);
+      await expect(links).toHaveCount(5);
       const boxes = await links.evaluateAll((all) =>
         all.map((link) => {
           const { top, right } = link.getBoundingClientRect();
