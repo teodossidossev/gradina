@@ -699,17 +699,81 @@ test('a root without a place is refused with its words, and nothing is written',
   importSample();
   const refusal = { error: 'no_place', text: 'Тук няма място за още един корен.', later: [] };
   for (const [planting, count] of [
+    // Of the 80 onions, where four places are free. One more root than those is not made room for.
     ['onions', 85],
     ['onions', 10_000],
     ['early-tomatoes', 11],
-    // On a ring.
-    ['thyme', 7],
+    // On a ring of six, where nine have room one after the other.
+    ['thyme', 9],
+    ['middle-tomato', 2],
   ] as const) {
     const { status, body } = await roots(planting, { count });
     assert.deepEqual([status, body], [409, refusal], planting);
   }
   assert.deepEqual([store.read().version, store.read().garden], [1, SAMPLE]);
-  assert.equal((await roots('onions', { count: 84 })).status, 200);
+});
+
+test('the onions fill their free places, get a new row for one more, and fill that at once', async () => {
+  importSample();
+  for (const count of [84, 85, 96]) {
+    assert.equal((await roots('onions', { count })).status, 200, String(count));
+  }
+  assert.deepEqual([store.read().version, plantingOf('onions')?.count], [4, 96]);
+  assert.deepEqual(await statusAndError(roots('onions', { count: 97 })), [409, 'no_place']);
+  assert.equal(store.read().version, 4);
+});
+
+test('a root in a new row is saved with the row, and an undo takes both away', async () => {
+  importSample();
+  const { status, body } = await roots('peppers', { count: 13 });
+  assert.equal(status, 200);
+  assert.equal(
+    (body as { summary: string }).summary,
+    'Пипер Сладък рог, Оранжерия изток: 13 вместо 12 бр.',
+  );
+  const { count, layout, seedlings } = plantingOf('peppers')!;
+  const before = SAMPLE.plantings.find(({ id }) => id === 'peppers')!;
+  assert.deepEqual([count, seedlings?.count], [13, 17]);
+  assert.deepEqual(layout, { ...before.layout, rows: 5 });
+
+  const undone = await undo(2, {}, '{"planting":"peppers"}');
+  assert.equal((undone.body as { count: unknown }).count, 12);
+  assert.deepEqual(store.read().garden, SAMPLE);
+});
+
+test('one root less in a second change leaves the new row', async () => {
+  importSample();
+  await roots('peppers', { count: 13 });
+  assert.equal((await roots('peppers', { count: 12 })).status, 200);
+  const { count, layout } = plantingOf('peppers')!;
+  assert.deepEqual([count, layout.kind === 'grid' && layout.rows], [12, 5]);
+});
+
+test('roots on a ring come one after the other, each as a change of its own', async () => {
+  importSample();
+  for (const [count, version] of [
+    [7, 2],
+    [8, 3],
+    [9, 4],
+  ] as const) {
+    assert.equal((await roots('thyme', { count })).status, 200);
+    assert.deepEqual([store.read().version, plantingOf('thyme')?.count], [version, count]);
+  }
+  assert.deepEqual(await statusAndError(roots('thyme', { count: 10 })), [409, 'no_place']);
+  assert.deepEqual([store.read().version, plantingOf('thyme')?.count], [4, 9]);
+});
+
+test('a new row has no place in a bed that another process makes shorter in the last moment', async (t) => {
+  importSample();
+  atTheLastMoment(t, () =>
+    other.change([{ do: 'change', list: 'beds', id: 'greenhouse-east', fields: { length: 459 } }], {
+      who: WHO,
+      via: 'mcp',
+      summary: 'По-къса леха.',
+    }),
+  );
+  assert.deepEqual(await statusAndError(roots('peppers', { count: 13 })), [409, 'no_place']);
+  assert.deepEqual([other.read().version, plantingOf('peppers')?.count], [2, 12]);
 });
 
 test('a root that the rules of the garden refuse has no place either', async () => {
