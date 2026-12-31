@@ -158,13 +158,13 @@ describe('CalendarPage', () => {
       );
       await open('/calendar?day=2027-11-24', { body });
       expect(outline()).toEqual([
-        'ноември',
+        'Ноември',
         '22 – 28 ноември',
         'Полей',
         // It belongs to the month of its Monday.
         '29 ноември – 5 декември',
         'Окопай',
-        'декември',
+        'Декември',
         '6 – 12 декември: нищо по плана',
         '13 – 19 декември',
         'Подрежи',
@@ -175,12 +175,12 @@ describe('CalendarPage', () => {
 
     it('without a work are one line, but each month has its own', async () => {
       await open('/calendar?day=2027-04-19', { body: gardenOf(['Полей', '2027-07-01']) });
-      expect(upTo('юли')).toEqual([
-        'април',
+      expect(upTo('Юли')).toEqual([
+        'Април',
         '19 април – 2 май: нищо по плана',
-        'май',
+        'Май',
         '3 май – 6 юни: нищо по плана',
-        'юни',
+        'Юни',
         '7 – 27 юни: нищо по плана',
         '28 юни – 4 юли',
         'Полей',
@@ -204,7 +204,7 @@ describe('CalendarPage', () => {
 
     it('end with the last one that can be written', async () => {
       await open('/calendar?day=9999-12-20');
-      expect(outline()).toEqual(['декември', '20 – 31 декември: нищо по плана', 'Край на 9999.']);
+      expect(outline()).toEqual(['Декември', '20 – 31 декември: нищо по плана', 'Край на 9999.']);
     });
   });
 
@@ -213,11 +213,11 @@ describe('CalendarPage', () => {
 
     it('stands once, in the week in which it begins', async () => {
       await open('/calendar?day=2027-04-01', { body });
-      expect(upTo('май')).toEqual([
+      expect(upTo('Май')).toEqual([
         // The Monday of the first week is in March.
-        'март',
+        'Март',
         '29 март – 4 април: нищо по плана',
-        'април',
+        'Април',
         '5 – 11 април',
         'Полей',
         '12 – 18 април: нищо по плана',
@@ -230,8 +230,8 @@ describe('CalendarPage', () => {
 
     it('stands in the first week when it began before', async () => {
       await open('/calendar?day=2027-04-20', { body });
-      expect(upTo('май')).toEqual([
-        'април',
+      expect(upTo('Май')).toEqual([
+        'Април',
         '19 – 25 април',
         'Полей',
         'Окопай',
@@ -241,7 +241,7 @@ describe('CalendarPage', () => {
 
     it('stands there up to the week of its last day, and no longer', async () => {
       await open('/calendar?day=2027-04-26', { body });
-      expect(upTo('май')).toEqual(['април', '26 април – 2 май', 'Полей']);
+      expect(upTo('Май')).toEqual(['Април', '26 април – 2 май', 'Полей']);
       expect(textsOf('.when')).toEqual(['до 30 апр']);
       await press('Седмица ›');
       expect(textsOf('label')).toEqual([]);
@@ -301,7 +301,7 @@ describe('CalendarPage', () => {
         'Закъсняло',
         'Полей',
         'Окопай',
-        'юни',
+        'Юни',
         'Тази седмица, 14 – 20 юни',
         'Подрежи',
       ]);
@@ -332,6 +332,224 @@ describe('CalendarPage', () => {
       expect(late()).toEqual(['Полей', 'Окопай']);
       expect(boxOf('Окопай').checked).toBe(false);
     });
+
+    describe('with its line, from the fourth work on,', () => {
+      const three: Parameters<typeof gardenOf> = [
+        ['Полей', '2027-06-01'],
+        ['Окопай', '2027-06-02'],
+        ['Подрежи', '2027-06-03'],
+      ];
+      const four = gardenOf(...three, ['Прекопай', '2027-06-04']);
+      const all = ['Полей', 'Окопай', 'Подрежи', 'Прекопай'];
+      const today = '2027-06-16';
+
+      const lineOf = (): string[] => textsOf('.late .line');
+      const button = (): HTMLButtonElement => page.querySelector('.late .line button')!;
+
+      // Ticks a work, or takes its tick back, and the server then has these ones.
+      const send = async (
+        method: 'PUT' | 'DELETE',
+        title: string,
+        then: string[],
+      ): Promise<void> => {
+        await tick(title);
+        http
+          .expectOne({ method, url: `/api/ticks/${encodeURIComponent(title)}` })
+          .flush(method === 'PUT' ? tickOf(title) : null);
+        await answer(four, then.map(tickOf));
+      };
+      const refuse = async (method: 'PUT' | 'DELETE', then: string[]): Promise<void> => {
+        http.expectOne({ method }).flush(null, { status: 500, statusText: 'No' });
+        await answer(four, then.map(tickOf));
+      };
+      const goTo = async (url: string): Promise<void> => {
+        await TestBed.inject(Router).navigateByUrl(url);
+        await pass(0);
+      };
+
+      it('does not have it yet with three, which stand as rows', async () => {
+        await open('/calendar', { today, body: gardenOf(...three) });
+        expect(lineOf()).toEqual([]);
+        expect(late()).toEqual(['Полей', 'Окопай', 'Подрежи']);
+      });
+
+      it('is one line, which counts only those without a tick', async () => {
+        const five = gardenOf(...three, ['Прекопай', '2027-06-04'], ['Плеви', '2027-06-05']);
+        await open('/calendar', { today, body: five, ticks: [tickOf('Плеви')] });
+        expect(lineOf()).toEqual(['4 работи без отметка Покажи']);
+        expect(late()).toEqual([]);
+      });
+
+      it('opens below the line and closes again, and the button keeps the focus', async () => {
+        await open('/calendar', { today, body: four });
+        const pressed = button();
+        pressed.focus();
+        expect(pressed.getAttribute('aria-expanded')).toBe('false');
+        const about = pressed.getAttribute('aria-describedby')!.split(' ');
+        expect(about.map((id) => plain(document.getElementById(id)!))).toEqual([
+          'Закъсняло',
+          '4 работи без отметка',
+        ]);
+
+        await press('Покажи');
+        expect(late()).toEqual(all);
+        expect(plain(pressed)).toBe('Скрий');
+        expect(pressed.getAttribute('aria-expanded')).toBe('true');
+        const opened = document.getElementById(pressed.getAttribute('aria-controls')!)!;
+        expect(textsOf('label', opened)).toEqual(all);
+        expect(document.activeElement).toBe(pressed);
+
+        await press('Скрий');
+        expect(late()).toEqual([]);
+        expect(plain(pressed)).toBe('Покажи');
+        expect(pressed.getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(pressed);
+        expect(writes()).toEqual([]);
+      });
+
+      it('counts one less after a tick and one more when it is taken back', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        await send('PUT', 'Окопай', ['Окопай']);
+        expect(lineOf()).toEqual(['3 работи без отметка Скрий']);
+        expect(late()).toEqual(all);
+        expect(boxOf('Окопай').checked).toBe(true);
+
+        await send('DELETE', 'Окопай', []);
+        expect(lineOf()).toEqual(['4 работи без отметка Скрий']);
+        expect(late()).toEqual(all);
+      });
+
+      it('counts a tick at once, and no longer when it is refused', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        await tick('Окопай');
+        expect(lineOf()).toEqual(['3 работи без отметка Скрий']);
+        await refuse('PUT', []);
+        expect(lineOf()).toEqual(['4 работи без отметка Скрий']);
+        expect(boxOf('Окопай').checked).toBe(false);
+      });
+
+      it('counts a tick again when taking it back is refused', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        await send('PUT', 'Окопай', ['Окопай']);
+        await tick('Окопай');
+        expect(lineOf()).toEqual(['4 работи без отметка Скрий']);
+        await refuse('DELETE', ['Окопай']);
+        expect(lineOf()).toEqual(['3 работи без отметка Скрий']);
+        expect(boxOf('Окопай').checked).toBe(true);
+      });
+
+      it('says a refusal that comes after it was closed, until its row says it', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        await tick('Окопай');
+        await press('Скрий');
+        expect(textsOf('[role="alert"]')).toEqual([]);
+        await refuse('PUT', []);
+        expect(lineOf()).toEqual(['4 работи без отметка Покажи Има отметка, която не се записа.']);
+
+        await press('Покажи');
+        expect(lineOf()).toEqual(['4 работи без отметка Скрий']);
+        expect(textsOf('[role="alert"]')).toEqual(['Не се записа. Опитай пак.']);
+      });
+
+      it('stays open down to the last tick, and can still be closed and opened', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        for (const [index, title] of all.entries()) {
+          await send('PUT', title, all.slice(0, index + 1));
+          expect(late()).toEqual(all);
+        }
+        expect(lineOf()).toEqual(['0 работи без отметка Скрий']);
+        await press('Скрий');
+        expect(lineOf()).toEqual(['0 работи без отметка Покажи']);
+        await press('Покажи');
+        expect(late()).toEqual(all);
+      });
+
+      it('says a single work in the singular', async () => {
+        await open('/calendar', { today, body: four });
+        await change(four, all.slice(1).map(tickOf));
+        expect(lineOf()).toEqual(['1 работа без отметка Покажи']);
+      });
+
+      it('keeps its line when somebody else has ticked all of them', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        await change(four, all.map(tickOf));
+        expect(lineOf()).toEqual(['0 работи без отметка Скрий']);
+        expect(late()).toEqual([]);
+      });
+
+      it('keeps the rows that stand when a fourth one comes to them', async () => {
+        await open('/calendar', { today, body: four, ticks: [tickOf('Окопай')] });
+        expect(lineOf()).toEqual([]);
+        await change(four);
+        expect(lineOf()).toEqual(['4 работи без отметка Скрий']);
+        expect(late()).toEqual(all);
+      });
+
+      it('stays open on another day of the week', async () => {
+        await open('/calendar?day=2027-06-14', { today, body: four });
+        await press('Покажи');
+        await press('Днес');
+        await pass(300);
+        expect(address()).toBe('/calendar?day=2027-06-16');
+        expect(lineOf()).toEqual(['4 работи без отметка Скрий']);
+        expect(late()).toEqual(all);
+      });
+
+      it('stays closed on another day of the week', async () => {
+        await open('/calendar?day=2027-06-14', { today, body: four });
+        await goTo('/calendar?day=2027-06-15');
+        expect(lineOf()).toEqual(['4 работи без отметка Покажи']);
+        expect(late()).toEqual([]);
+      });
+
+      it('gives way to the last three rows when the day moves', async () => {
+        await open('/calendar?day=2027-06-14', { today, body: four });
+        await change(four, [tickOf('Окопай')]);
+        expect(lineOf()).toEqual(['3 работи без отметка Покажи']);
+        expect(late()).toEqual([]);
+        await goTo('/calendar?day=2027-06-15');
+        expect(lineOf()).toEqual([]);
+        expect(late()).toEqual(['Полей', 'Подрежи', 'Прекопай']);
+      });
+
+      it('is closed again after another week', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        await press('Седмица ›');
+        expect(textsOf('h2')).not.toContain('Закъсняло');
+        await press('‹ Седмица');
+        expect(lineOf()).toEqual(['4 работи без отметка Покажи']);
+        expect(late()).toEqual([]);
+        await pass(300);
+        expect(writes()).toEqual(['replace: /calendar?day=2027-06-16']);
+      });
+
+      it('is closed again after another week that an address has brought', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        await goTo('/calendar?day=2027-06-23');
+        await goTo('/calendar?day=2027-06-16');
+        expect(lineOf()).toEqual(['4 работи без отметка Покажи']);
+        expect(late()).toEqual([]);
+      });
+
+      it('is closed again after another page', async () => {
+        await open('/calendar', { today, body: four });
+        await press('Покажи');
+        await harness.navigateByUrl('/');
+        await harness.navigateByUrl('/calendar');
+        page = harness.routeNativeElement as HTMLElement;
+        await pass(0);
+        expect(lineOf()).toEqual(['4 работи без отметка Покажи']);
+        expect(late()).toEqual([]);
+      });
+    });
   });
 
   describe('the turn of the year', () => {
@@ -351,7 +569,7 @@ describe('CalendarPage', () => {
         'Закъсняло',
         'Преди два месеца',
         'Преди седмица',
-        'декември',
+        'Декември',
         'Тази седмица, 27 – 31 декември',
         'В последния ден',
         'През нощта',
@@ -367,7 +585,7 @@ describe('CalendarPage', () => {
         'Закъсняло',
         'Преди два месеца',
         'Преди седмица',
-        'януари',
+        'Януари',
         'Тази седмица, 1 – 2 януари',
         'През нощта',
         'В първия ден',
@@ -390,7 +608,7 @@ describe('CalendarPage', () => {
       await open('/calendar?day=2027-12-20&bed=crate-1', { body });
       await press('2028 ›');
       expect(textsOf('h1')).toEqual(['Примерна градина 2028']);
-      expect(textsOf('h2')[0]).toBe('януари');
+      expect(textsOf('h2')[0]).toBe('Януари');
       expect(document.activeElement).toBe(page.querySelector('app-year-strip input'));
       await pass(300);
       expect(writes()).toEqual(['replace: /calendar?day=2028-01-01&bed=crate-1']);
@@ -439,7 +657,7 @@ describe('CalendarPage', () => {
 
   it('opens on the first day of the next work when this year has none any more', async () => {
     await open('/calendar', { today: '2026-12-31', body: gardenOf(['Полей', '2027-01-04']) });
-    expect(outline().slice(0, 3)).toEqual(['януари', '4 – 10 януари', 'Полей']);
+    expect(outline().slice(0, 3)).toEqual(['Януари', '4 – 10 януари', 'Полей']);
     expect(address()).toBe('/calendar');
   });
 

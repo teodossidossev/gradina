@@ -4,18 +4,29 @@ import {
   computed,
   inject,
   Injector,
+  linkedSignal,
   signal,
   viewChild,
 } from '@angular/core';
 import { addDays, daysBetween, type Day } from '../../../shared/day.ts';
-import { lateWorks, weekAround, worksListed, type Week, type Work } from '../../../shared/works.ts';
+import {
+  lateWorks,
+  weekAround,
+  worksListed,
+  type Tick,
+  type Week,
+  type Work,
+} from '../../../shared/works.ts';
 import { DayBar, firstDayOf, lastDayOf, PageDay, WEEK } from '../garden/day-bar';
 import { GardenData } from '../garden/garden-data';
-import { monthOf, MONTHS, nearDaysWords, nothingToDoWords } from '../garden/words';
+import { monthOf, MONTHS, NBSP, nearDaysWords, nothingToDoWords } from '../garden/words';
 import { SiteNav } from '../site-nav';
 import { PageTicks, WorkList } from '../works/work-list';
 
 const LAST_YEAR = 9999;
+
+// More late works than these would push the week of today out of view.
+const MOST_LATE_ROWS = 3;
 
 // A week as it stands on the page, which ends with the year and begins with it.
 interface WeekOfYear extends Week {
@@ -72,7 +83,7 @@ export class CalendarPage {
     const months: { name: string; parts: Part[] }[] = [];
     let empty: Week | undefined;
     for (const { from, to, whole, works } of this.weeks()) {
-      const name = MONTHS[monthOf(from)] ?? '';
+      const name = withCapital(MONTHS[monthOf(from)] ?? '');
       if (months.at(-1)?.name !== name) {
         months.push({ name, parts: [] });
         empty = undefined;
@@ -94,12 +105,32 @@ export class CalendarPage {
     return months;
   });
 
-  protected readonly late = computed(() => {
-    const garden = this.garden();
-    const { from } = weekAround(this.day());
-    return garden === null || from !== this.thisMonday()
-      ? []
-      : lateWorks(garden, this.pageTicks.settled(), from);
+  protected readonly late = computed(() => this.lateWithout(this.pageTicks.settled()));
+
+  private readonly lateLeft = computed(() => this.lateWithout(this.pageTicks.all()).length);
+  protected readonly lateWords = computed(() => lateWords(this.lateLeft()));
+  // Told beside the button while the row that would say it is closed.
+  protected readonly isLateRefused = computed(() =>
+    this.late().some(({ id }) => this.pageTicks.refused().has(id)),
+  );
+
+  // Whether the late works have a line above them that counts them, and whether their rows are seen.
+  // The line stays when few are left, so that nothing moves under the finger before the day does. For
+  // the same reason rows that are seen without a line stay when one more brings it.
+  protected readonly lateView = linkedSignal<
+    { day: Day; left: number; rows: number },
+    { hasLine: boolean; isOpen: boolean }
+  >({
+    source: () => ({ day: this.day(), left: this.lateLeft(), rows: this.late().length }),
+    computation: ({ day, left, rows }, before) => {
+      const hadLine = before?.source.day === day && before.value.hasLine;
+      const hasLine = left > MOST_LATE_ROWS || hadLine;
+      const wasOpen =
+        before !== undefined &&
+        weekAround(before.source.day).from === weekAround(day).from &&
+        before.value.isOpen;
+      return { hasLine, isOpen: hasLine ? wasOpen : rows > 0 };
+    },
   });
 
   // Null when the next year has no works.
@@ -131,10 +162,26 @@ export class CalendarPage {
     afterNextRender(() => this.dayBar().focusStrip(), { injector: this.injector });
   }
 
+  protected toggleLate(): void {
+    this.lateView.update(({ hasLine, isOpen }) => ({ hasLine, isOpen: !isOpen }));
+  }
+
   protected readAgain(): void {
     this.data.read();
   }
+
+  // Works are late only in the week of today.
+  private lateWithout(ticks: Tick[]): Work[] {
+    const garden = this.garden();
+    const { from } = weekAround(this.day());
+    return garden === null || from !== this.thisMonday() ? [] : lateWorks(garden, ticks, from);
+  }
 }
+
+const lateWords = (count: number): string =>
+  `${count}${NBSP}${count === 1 ? 'работа' : 'работи'} без отметка`;
+
+const withCapital = (name: string): string => name.charAt(0).toUpperCase() + name.slice(1);
 
 function showBeginning(): void {
   if (window.scrollY > 0) {
