@@ -58,6 +58,9 @@
           </h2>
           <div class="lines">
             <p class="amount">{{ row.amount }}</p>
+            @if (row.picked) {
+              <p>{{ row.picked }}</p>
+            }
             @if (row.field; as field) {
               <div class="wish" tabindex="-1">
                 <label [attr.for]="'wish-' + row.id"
@@ -147,7 +150,7 @@
     </ul>
     <p class="counted">
       Всяко засаждане се брои в годината, в която започва да се бере. Ако няма беритба, се брои
-      първата година в лехата.
+      първата година в лехата. Набраното се брои в годината, в която е набрано.
     </p>
   } @else if (garden()) {
     <p>Още няма зеленчуци.</p>

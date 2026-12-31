@@ -9,7 +9,7 @@ import { provideLocationMocks, type SpyLocation } from '@angular/common/testing'
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import type { Garden, Planting } from '../../../shared/garden.ts';
+import type { Garden, JournalEntry, Planting } from '../../../shared/garden.ts';
 import sample from '../../../samples/garden.json';
 import { routes } from '../app.routes';
 import { EVENT_SOURCE } from '../garden/garden-data';
@@ -20,6 +20,23 @@ const garden = sample as Garden;
 const withPlanting = (id: string, change: Partial<Planting>): Garden => ({
   ...garden,
   plantings: garden.plantings.map((one) => (one.id === id ? { ...one, ...change } : one)),
+});
+
+// The garden with these as its only entries, of the tomato when they name no other crop.
+const withJournal = (
+  entries: (Pick<JournalEntry, 'day' | 'kg'> & Partial<JournalEntry>)[],
+  body = garden,
+): Garden => ({
+  ...body,
+  journal: entries.map((entry, index) => ({
+    id: `entry-${index}`,
+    text: 'Набрах домати.',
+    bed: null,
+    crop: 'tomato',
+    variety: null,
+    treatment: '',
+    ...entry,
+  })),
 });
 
 describe('CropsPage', () => {
@@ -164,8 +181,62 @@ describe('CropsPage', () => {
     it('ends with how the plantings are counted', async () => {
       await open();
       expect(textsOf('.content > p')).toEqual([
-        'Всяко засаждане се брои в годината, в която започва да се бере. Ако няма беритба, се брои първата година в лехата.',
+        'Всяко засаждане се брои в годината, в която започва да се бере. Ако няма беритба, се брои първата година в лехата. Набраното се брои в годината, в която е набрано.',
       ]);
+    });
+
+    it('tells what was picked in the year, below what was expected', async () => {
+      const body = withJournal([
+        { day: '2027-07-01', kg: 2.3, variety: 'tomato-dawn' },
+        { day: '2027-08-01', kg: 1.05 },
+        { day: '2028-01-10', kg: 4 },
+      ]);
+      await open('/crops?day=2027-06-28', body);
+      expect(linesOf('Домат')).toEqual([
+        '17 корена, около 56 кг',
+        'набрани 3,35 кг от около 56 кг',
+        'искаме 60 кг, стига',
+        'на седмица, докато се бере: около 3,2 кг, искаме 3,4 кг',
+      ]);
+      expect(years()).toEqual(['2027', '2028']);
+
+      await chooseYear('2028');
+      expect(linesOf('Домат')).toEqual(['нищо за 2028', 'набрани 4 кг', 'искаме 60 кг']);
+      await pass(300);
+    });
+
+    it('tells it of the crop that the entry names', async () => {
+      await open();
+      expect(linesOf('Пипер').slice(0, 2)).toEqual([
+        '12 корена, около 14 кг',
+        'набрани 1,2 кг от около 14 кг',
+      ]);
+      expect(textsOf('.crop').filter((text) => text.includes('набрани'))).toHaveLength(1);
+    });
+
+    it('says „поне“ of what was expected when one planting is not known', async () => {
+      const part = withPlanting('middle-tomato', { yieldKg: null });
+      await open('/crops', withJournal([{ day: '2027-07-01', kg: 2.3 }], part));
+      expect(linesOf('Домат')[1]).toBe('набрани 2,3 кг от поне 53 кг');
+    });
+
+    it('tells only what was picked when no harvest is known', async () => {
+      const unknown = withPlanting('cucumbers', { yieldKg: null });
+      const picked = [{ day: '2027-07-01', kg: 2.3, crop: 'cucumber' }];
+      await open('/crops', withJournal(picked, unknown));
+      expect(linesOf('Краставица')).toEqual([
+        '5 корена, добивът не е известен',
+        'набрани 2,3 кг',
+        'искаме 12 кг',
+      ]);
+    });
+
+    it.each([
+      ['without kilograms', { day: '2027-07-01', kg: null }],
+      ['without a crop', { day: '2027-07-01', kg: 2.3, crop: null }],
+    ])('has no line for an entry %s', async (_, entry) => {
+      await open('/crops', withJournal([entry]));
+      expect(textsOf('.crop').filter((text) => text.includes('набрани'))).toEqual([]);
     });
 
     it('follows a change of the garden and keeps its open rows', async () => {
@@ -397,6 +468,16 @@ describe('CropsPage', () => {
         'на седмица, докато се бере: около 3,2 кг, искаме 3,4 кг',
       ]);
       expect(undoable()).toEqual([]);
+    });
+
+    it('tells what was picked as for everybody else, above the field', async () => {
+      await openFor();
+      const lines = [...rowOf('Пипер').querySelector('.lines')!.children];
+      expect(lines.slice(0, 2).map(plain)).toEqual([
+        '12 корена, около 14 кг',
+        'набрани 1,2 кг от около 14 кг',
+      ]);
+      expect(lines[2]?.classList).toContain('wish');
     });
 
     it('saves with Enter once, compares anew and offers to take it back', async () => {

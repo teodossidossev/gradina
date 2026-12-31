@@ -160,7 +160,20 @@ export function amountWords(roots: number, harvest: Harvest | null): string {
   const plants = `${roots}${NBSP}${roots === 1 ? 'корен' : 'корена'}`;
   return harvest === null
     ? `${plants}, добивът не е известен`
-    : `${plants}, ${harvest.isWhole ? 'около' : 'поне'} ${weightWords(harvest.kg)}`;
+    : `${plants}, ${harvestWords(harvest)}`;
+}
+
+const harvestWords = ({ kg, isWhole }: Harvest): string =>
+  `${isWhole ? 'около' : 'поне'} ${weightWords(kg)}`;
+
+// What was picked of it: „набрани 12,4 кг от около 56 кг“.
+export function pickedWords(pickedKg: number, harvest: Harvest | null): string {
+  // Without the error of adding decimals, or 1,005 and 1,01 would be 2,01.
+  const sum = Number(pickedKg.toFixed(6));
+  // The tiniest weight is still not nothing.
+  const kg = Math.max(1 / 10 ** DECIMALS, sum);
+  const picked = `набрани ${numberWords(kg)}${NBSP}кг`;
+  return harvest === null ? picked : `${picked} от ${harvestWords(harvest)}`;
 }
 
 // What is wanted of a crop, and whether its harvest is enough where that can be told.

@@ -13,6 +13,7 @@ import {
   NBSP,
   nearDaysWords,
   nothingToDoWords,
+  pickedWords,
   seasonWords,
   SHORT_MONTHS,
   sizeWords,
@@ -254,6 +255,35 @@ describe('the words of what a crop gives', () => {
   it('keep a number with what it counts on one line', () => {
     expect(amountWords(17, whole(56))).toBe(`17${NBSP}корена, около 56${NBSP}кг`);
     expect(wishWords(60, null)).toBe(`искаме 60${NBSP}кг`);
+  });
+
+  it('tell what was picked of what was expected, as far as that is known', () => {
+    expect(plain(pickedWords(12.4, whole(56)))).toBe('набрани 12,4 кг от около 56 кг');
+    expect(plain(pickedWords(12.4, part(52.5)))).toBe('набрани 12,4 кг от поне 53 кг');
+    expect(plain(pickedWords(12.4, null))).toBe('набрани 12,4 кг');
+    expect(plain(pickedWords(0.25, whole(0.4)))).toBe('набрани 0,25 кг от около 400 г');
+    expect(pickedWords(12.4, whole(56))).toBe(`набрани 12,4${NBSP}кг от около 56${NBSP}кг`);
+  });
+
+  it.each([
+    [4, '4 кг'],
+    // As the sum of 2.3 and 1.05 comes out.
+    [3.3499999999999996, '3,35 кг'],
+    // The same of 1.005 and 1.01, which is 2.015.
+    [2.0149999999999997, '2,02 кг'],
+    [2.0149, '2,01 кг'],
+    [0.014, '0,01 кг'],
+    [0.015, '0,02 кг'],
+    [99.994, '99,99 кг'],
+    [99.995, '100 кг'],
+    [12345.6, '12 345,6 кг'],
+    // The tiniest weight is still not nothing.
+    [0.01, '0,01 кг'],
+    [0.005, '0,01 кг'],
+    [0.0049, '0,01 кг'],
+    [0.000001, '0,01 кг'],
+  ])('write picked %d kg with at most two decimals', (kg, words) => {
+    expect(plain(pickedWords(kg, null))).toBe(`набрани ${words}`);
   });
 
   it('compare the harvest with the wish', () => {
