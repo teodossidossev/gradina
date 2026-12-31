@@ -69,6 +69,8 @@ export interface KeptQuestion {
   // ISO 8601 in UTC.
   at: string;
   question: string;
+  // The id of the entry of the journal that it is about. Left out when it is about none.
+  entry?: string;
   // The program that was asked.
   assistant: Assistant;
   // The id of its conversation, or null until the program has told it.
@@ -83,7 +85,7 @@ export interface KeptQuestion {
   changes: number[];
 }
 
-export type NewQuestion = Pick<KeptQuestion, 'question' | 'assistant'>;
+export type NewQuestion = Pick<KeptQuestion, 'question' | 'entry' | 'assistant'>;
 // What becomes known of a question after it was kept. Its changes are not among this: they are written
 // with the change itself.
 export type QuestionChange = Partial<
@@ -511,11 +513,12 @@ class SqliteStore implements Store {
     return rows.map(questionOf).reverse();
   }
 
-  addQuestion({ question, assistant }: NewQuestion): KeptQuestion {
+  addQuestion({ question, entry, assistant }: NewQuestion): KeptQuestion {
     const at = new Date().toISOString();
     const fields = {
       at,
       question,
+      ...(entry === undefined ? {} : { entry }),
       assistant,
       conversation: null,
       isNew: false,

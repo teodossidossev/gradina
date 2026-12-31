@@ -71,9 +71,14 @@ const rootsBody = z.strictObject({ count: gardenSchema.shape.plantings.element.s
 const entryFields = gardenSchema.shape.journal.unwrap().element.omit({ id: true });
 const newEntryBody = entryFields.omit({ treatment: true });
 const correctionBody = entryFields.partial();
-const chatBody = z.strictObject({ question: z.string() });
+const chatBody = z.strictObject({ question: z.string(), entry: z.string().optional() });
 
-const CHAT_REFUSALS: Record<ChatRefusal, number> = { closing: 503, no_garden: 404, busy: 409 };
+const CHAT_REFUSALS: Record<ChatRefusal, number> = {
+  closing: 503,
+  no_garden: 404,
+  no_entry: 400,
+  busy: 409,
+};
 
 export function gardenApi({ store, health, chat: chatOptions, photos }: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
@@ -493,7 +498,7 @@ async function answerQuestion(
     sendJson(response, 400, { error: 'bad_request' });
     return;
   }
-  const kept = chat.ask(question, localPort);
+  const kept = chat.ask(question, wanted.data?.entry, localPort);
   if (typeof kept === 'string') {
     sendJson(response, CHAT_REFUSALS[kept], { error: kept });
     return;

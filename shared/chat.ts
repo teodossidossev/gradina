@@ -22,6 +22,9 @@ export interface ChatQuestion {
   // When it was asked, as ISO 8601 in UTC.
   at: string;
   question: string;
+  // The id of the entry of the journal that the question is about. Left out when it is about none. The
+  // garden may not have the entry any more.
+  entry?: string;
   // The one that was asked, which need not be the one that the site asks now.
   assistant: Assistant;
   state: QuestionState;
