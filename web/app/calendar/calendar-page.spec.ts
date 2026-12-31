@@ -621,13 +621,14 @@ describe('CalendarPage', () => {
     const ways = (): (string | null)[] =>
       [...page.querySelectorAll('app-site-nav a')].map((link) => link.getAttribute('href'));
 
-    it('has the three of them in their order, with this one marked', async () => {
+    it('has the four of them in their order, with this one marked', async () => {
       await open('/calendar?day=2027-04-12&bed=crate-1');
-      expect(textsOf('app-site-nav a')).toEqual(['Карта', 'Календар', 'Записки']);
+      expect(textsOf('app-site-nav a')).toEqual(['Карта', 'Календар', 'Зеленчуци', 'Записки']);
       expect(textsOf('app-site-nav [aria-current="page"]')).toEqual(['Календар']);
       expect(ways()).toEqual([
         '/?day=2027-04-12&bed=crate-1',
         '/calendar?day=2027-04-12&bed=crate-1',
+        '/crops?day=2027-04-12&bed=crate-1',
         '/notes?day=2027-04-12&bed=crate-1',
       ]);
     });

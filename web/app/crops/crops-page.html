@@ -1,0 +1,90 @@
+<app-site-nav page="crops" [day]="place.shownDay()" [bed]="place.bed()" />
+
+<div class="content">
+  <!-- The list of the years shows the year when there is one, and the heading still says it. -->
+  <div class="title">
+    <h1>
+      Зеленчуци
+      @if (garden()) {
+        <span [class.visually-hidden]="years().length > 1">{{ year() }}</span>
+      }
+    </h1>
+    @if (years().length > 1) {
+      <select aria-label="Година" (change)="chooseYear($event)">
+        @for (one of years(); track one) {
+          <option [value]="one" [selected]="one === year()">{{ one }}</option>
+        }
+      </select>
+    }
+  </div>
+
+  <div role="status">
+    @switch (state()) {
+      @case ('loading') {
+        <p>Зареждам градината…</p>
+      }
+      @case ('absent') {
+        <p>Тук още няма градина.</p>
+        <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+      }
+      @case ('failed') {
+        <p class="failed">
+          Градината не се зареди.
+          <button type="button" (click)="readAgain()">Опитай пак</button>
+        </p>
+      }
+    }
+  </div>
+
+  @if (rows().length > 0) {
+    <ul class="card crops">
+      @for (row of rows(); track row.id) {
+        @let isOpen = row.plantings.length > 0 && open().has(row.id);
+        <li class="crop">
+          <h2>
+            @if (row.plantings.length > 0) {
+              <button
+                type="button"
+                class="name"
+                [attr.aria-expanded]="isOpen"
+                [attr.aria-controls]="isOpen ? 'plantings-' + row.id : null"
+                (click)="toggle(row.id)"
+              >
+                {{ row.name }}
+              </button>
+            } @else {
+              <span class="name">{{ row.name }}</span>
+            }
+          </h2>
+          <div class="lines">
+            <p class="amount">{{ row.amount }}</p>
+            @if (row.wish) {
+              <p>{{ row.wish }}</p>
+            }
+            @if (row.week) {
+              <p>{{ row.week }}</p>
+            }
+          </div>
+          @if (isOpen) {
+            <ul class="plantings" [id]="'plantings-' + row.id">
+              @for (one of row.plantings; track one.id) {
+                <li class="planting">
+                  <h3>{{ one.variety }}, {{ one.bed }}</h3>
+                  <p class="roots">{{ one.amount }}</p>
+                  <p>{{ one.season }}</p>
+                </li>
+              }
+            </ul>
+          }
+        </li>
+      }
+    </ul>
+    <p class="counted">
+      Всяко засаждане се брои в годината, в която започва да се бере. Ако няма беритба, се брои
+      първата година в лехата.
+    </p>
+  } @else if (garden()) {
+    <p>Още няма зеленчуци.</p>
+    <p>Добавят се през асистента, свързан с градината.</p>
+  }
+</div>

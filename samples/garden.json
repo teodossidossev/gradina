@@ -136,7 +136,8 @@
       "name": "Домат",
       "family": "Картофови",
       "shape": "fruit",
-      "colour": "#d64532"
+      "colour": "#d64532",
+      "wishKg": 60
     },
     {
       "id": "pepper",
@@ -150,7 +151,8 @@
       "name": "Маруля",
       "family": "Сложноцветни",
       "shape": "leaf",
-      "colour": "#8fbf4d"
+      "colour": "#8fbf4d",
+      "wishKg": 30
     },
     {
       "id": "carrot",
@@ -164,7 +166,8 @@
       "name": "Краставица",
       "family": "Тиквови",
       "shape": "vine",
-      "colour": "#3f8f4f"
+      "colour": "#3f8f4f",
+      "wishKg": 12
     },
     {
       "id": "thyme",

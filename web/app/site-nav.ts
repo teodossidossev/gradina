@@ -20,6 +20,12 @@ import { RouterLink } from '@angular/router';
         >Календар</a
       >
       <a
+        routerLink="/crops"
+        [queryParams]="position()"
+        [attr.aria-current]="page() === 'crops' ? 'page' : null"
+        >Зеленчуци</a
+      >
+      <a
         routerLink="/notes"
         [queryParams]="position()"
         [attr.aria-current]="page() === 'notes' ? 'page' : null"
@@ -56,10 +62,17 @@ import { RouterLink } from '@angular/router';
       border-bottom-color: var(--nav-mark);
       color: var(--ink);
     }
+
+    /* The four links stand in one row at 360 px. */
+    @media (max-width: 699.98px) {
+      nav {
+        gap: var(--space-4);
+      }
+    }
   `,
 })
 export class SiteNav {
-  readonly page = input.required<'map' | 'calendar' | 'notes'>();
+  readonly page = input.required<'map' | 'calendar' | 'crops' | 'notes'>();
   // The day and the bed of the map, which every link keeps. Null for what is not chosen.
   readonly day = input<string | null>(null);
   readonly bed = input<string | null>(null);

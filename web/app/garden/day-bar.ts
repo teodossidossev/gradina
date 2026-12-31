@@ -196,10 +196,14 @@ export class DayBar {
   }
 
   protected chooseYear(event: Event): void {
-    const day = `${(event.target as HTMLSelectElement).value}${this.day().slice(4)}`;
-    // Only the 29th of February is missing in other years.
-    this.dayChange.emit(isDay(day) ? day : `${day.slice(0, 4)}-02-28`);
+    this.dayChange.emit(sameDayIn((event.target as HTMLSelectElement).value, this.day()));
   }
+}
+
+export function sameDayIn(year: string, day: Day): Day {
+  const same = `${year}${day.slice(4)}`;
+  // Only the 29th of February is missing in other years.
+  return isDay(same) ? same : `${year}-02-28`;
 }
 
 export const firstDayOf = (year: string): Day => `${year}-01-01`;
@@ -222,7 +226,7 @@ function openingDayOf(garden: Garden, today: Day): Day {
 }
 
 // The years of the plantings and the one on the page, which the reader could not leave otherwise.
-function yearsOf({ plantings }: Garden, shown: string): string[] {
+export function yearsOf({ plantings }: Garden, shown: string): string[] {
   const starts = plantings.map(({ seedlings, from }) => seedlings?.sow ?? from);
   // An open end adds no year, but its beginning counts.
   const ends = plantings.map(({ from, to }) => to ?? from);
