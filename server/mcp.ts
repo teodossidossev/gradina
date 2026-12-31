@@ -17,6 +17,7 @@ import {
   type JournalEntry,
   type Planting,
 } from '../shared/garden.ts';
+import { newestFirst } from '../shared/journal.ts';
 import { LISTS, type Finding, type List } from '../shared/rules.ts';
 import { countOf, pickedBetween, stageOn } from '../shared/season.ts';
 import {
@@ -607,17 +608,13 @@ function matching(garden: Garden, wanted: z.output<typeof plantingsInput>): Plan
 
 function journalOf(garden: Garden, wanted: z.output<typeof journalInput>): JournalEntry[] {
   const { year, bed, crop } = wanted;
-  return (
-    garden.journal
-      .filter(
-        (entry) =>
-          (year === undefined || Number(entry.day.slice(0, 4)) === year) &&
-          (bed === undefined || entry.bed === bed) &&
-          (crop === undefined || entry.crop === crop),
-      )
-      // The list has the entry that was added last at its end, and the sort keeps the order of one day.
-      .reverse()
-      .sort((one, other) => (one.day > other.day ? -1 : one.day < other.day ? 1 : 0))
+  return newestFirst(
+    garden.journal.filter(
+      (entry) =>
+        (year === undefined || Number(entry.day.slice(0, 4)) === year) &&
+        (bed === undefined || entry.bed === bed) &&
+        (crop === undefined || entry.crop === crop),
+    ),
   );
 }
 

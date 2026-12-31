@@ -131,7 +131,8 @@ const WIDE = `| ${Array.from({ length: 8 }, (_, column) => `Колона ${colum
 Виж https://example.com/${'dalag-adres-'.repeat(20)} и \`${'щ'.repeat(120)}\`.`;
 
 for (const width of [1440, 390, 360]) {
-  test(`at ${width} px nothing scrolls sideways, and the five links stand on one line`, async ({
+  const rows = width < 700 ? [3, 3] : [6];
+  test(`at ${width} px nothing scrolls sideways, and the six links stand in rows of ${rows.join(' and ')}`, async ({
     browser,
   }) => {
     const hasTouch = width < 700;
@@ -166,14 +167,15 @@ for (const width of [1440, 390, 360]) {
     }
 
     const links = page.getByRole('navigation', { name: 'Страници' }).getByRole('link');
-    await expect(links).toHaveCount(5);
+    await expect(links).toHaveCount(6);
     const boxes = await links.evaluateAll((all) =>
       all.map((link) => {
         const { top, right } = link.getBoundingClientRect();
         return { top, right };
       }),
     );
-    expect(new Set(boxes.map(({ top }) => top)).size).toBe(1);
+    const tops = [...new Set(boxes.map(({ top }) => top))];
+    expect(tops.map((row) => boxes.filter(({ top }) => top === row).length)).toEqual(rows);
     expect(Math.max(...boxes.map(({ right }) => right))).toBeLessThanOrEqual(width);
     await context.close();
   });

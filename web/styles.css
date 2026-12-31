@@ -92,7 +92,7 @@
   --control-width: 40px;
   --control-padding: var(--space-3);
 
-  /* The first row of every page, with the links between them. */
+  /* The links between the pages, at the top of each one. */
   --nav-height: calc(var(--control-height) + var(--space-2));
 
   /* The top of the page. The day is as wide as the longest one, and so is the button that plays.
@@ -194,9 +194,11 @@
   }
 }
 
-/* The phone. The day has no day of the week there, and its width follows its letters. */
+/* The phone. The links to the pages stand in two rows there. The day has no day of the week, and its
+   width follows its letters. */
 @media (max-width: 699.98px) {
   :root {
+    --nav-height: calc(2 * var(--control-height) + var(--space-2));
     --date-size: clamp(1.125rem, 5.6vw, 1.5rem);
     --month-size: 0.875rem;
     --page-side: var(--space-3);

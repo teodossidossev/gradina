@@ -1,7 +1,7 @@
 import { Component, computed, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
-// The first row of every page.
+// The links at the top of every page.
 @Component({
   selector: 'app-site-nav',
   imports: [RouterLink],
@@ -30,6 +30,12 @@ import { RouterLink } from '@angular/router';
         [queryParams]="position()"
         [attr.aria-current]="page() === 'notes' ? 'page' : null"
         >Записки</a
+      >
+      <a
+        routerLink="/journal"
+        [queryParams]="position()"
+        [attr.aria-current]="page() === 'journal' ? 'page' : null"
+        >Дневник</a
       >
       <a
         routerLink="/chat"
@@ -69,16 +75,22 @@ import { RouterLink } from '@angular/router';
       color: var(--ink);
     }
 
-    /* The five links stand in one row at 360 px. */
+    /* The six links have no room in one row at 360 px. They fill two, which --nav-height counts with. */
     @media (max-width: 699.98px) {
       nav {
-        gap: var(--space-3);
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: var(--space-2) var(--space-3);
+      }
+
+      a {
+        justify-content: center;
       }
     }
   `,
 })
 export class SiteNav {
-  readonly page = input.required<'map' | 'calendar' | 'crops' | 'notes' | 'chat'>();
+  readonly page = input.required<'map' | 'calendar' | 'crops' | 'notes' | 'journal' | 'chat'>();
   // The day and the bed of the map, which every link keeps. Null for what is not chosen.
   readonly day = input<string | null>(null);
   readonly bed = input<string | null>(null);

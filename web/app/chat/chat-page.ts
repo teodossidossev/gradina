@@ -23,7 +23,7 @@ import {
 } from '../../../shared/chat.ts';
 import { GardenData } from '../garden/garden-data';
 import { dayInYear, MONTHS, TODAY } from '../garden/words';
-import { partsOf } from '../notes/markdown';
+import { lowered, partsOf } from '../notes/markdown';
 import { SiteNav } from '../site-nav';
 import { ChatData } from './chat-data';
 
@@ -229,12 +229,4 @@ function partsBelow(answer: string, address: string) {
     title,
     html: lowered(html, title === null ? 3 : 4),
   }));
-}
-
-// `partsOf` writes no other `<` than those of its tags, so a text cannot be taken for a heading.
-function lowered(html: string, highest: number): string {
-  return html.replace(/(<\/?h)([2-6])>/g, (_, tag: string, level: string) => {
-    const below = Math.min(Math.max(Number(level) + 1, highest), 6);
-    return `${tag}${below}>`;
-  });
 }

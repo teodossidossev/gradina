@@ -296,17 +296,23 @@ for (const width of [1440, 390, 360]) {
       expect(await sidewaysOf(page)).toBe(0);
 
       const links = page.getByRole('navigation', { name: 'Страници' }).getByRole('link');
-      await expect(links).toHaveCount(5);
+      await expect(links).toHaveCount(6);
       const boxes = await links.evaluateAll((all) =>
         all.map((link) => {
-          const { top, right } = link.getBoundingClientRect();
-          return { top, right };
+          const { top, right, width, height } = link.getBoundingClientRect();
+          return { top, right, width, height };
         }),
       );
-      expect(new Set(boxes.map(({ top }) => top)).size).toBe(1);
+      const tops = [...new Set(boxes.map(({ top }) => top))];
+      const rows = tops.map((row) => boxes.filter(({ top }) => top === row).length);
+      expect(rows).toEqual(hasTouch ? [3, 3] : [6]);
       expect(Math.max(...boxes.map(({ right }) => right))).toBeLessThanOrEqual(width);
 
       if (hasTouch) {
+        for (const box of boxes) {
+          expect(box.width).toBeGreaterThanOrEqual(44);
+          expect(box.height).toBeGreaterThanOrEqual(44);
+        }
         const heights = await crops.evaluateAll((all) =>
           all.map((one) => one.getBoundingClientRect().height),
         );

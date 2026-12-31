@@ -1,0 +1,65 @@
+<app-site-nav page="journal" [day]="position().day" [bed]="position().bed" />
+
+<div class="content">
+  <!-- The list of the years shows the year when there is one, and the heading still says it. -->
+  <div class="title">
+    <h1>
+      Дневник
+      @if (garden()) {
+        <span [class.visually-hidden]="years().length > 1">{{ year() }}</span>
+      }
+    </h1>
+    @if (years().length > 1) {
+      <select aria-label="Година" (change)="chooseYear($event)">
+        @for (one of years(); track one) {
+          <option [value]="one" [selected]="one === year()">{{ one }}</option>
+        }
+      </select>
+    }
+  </div>
+
+  <div role="status">
+    @switch (state()) {
+      @case ('loading') {
+        <p>Зареждам градината…</p>
+      }
+      @case ('absent') {
+        <p>Тук още няма градина.</p>
+        <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+      }
+      @case ('failed') {
+        <p class="failed">
+          Градината не се зареди.
+          <button type="button" (click)="readAgain()">Опитай пак</button>
+        </p>
+      }
+    }
+  </div>
+
+  @for (entry of entries(); track entry.id) {
+    <article class="entry">
+      <h2>
+        <time [attr.datetime]="entry.day">{{ entry.title }}</time>
+      </h2>
+      @if (entry.about) {
+        <p class="about">{{ entry.about }}</p>
+      }
+      <p class="words">{{ entry.text }}</p>
+      @if (entry.treatment.length > 0) {
+        <h3>Лечение</h3>
+        <div class="text">
+          @for (part of entry.treatment; track part.id) {
+            @if (part.title !== null) {
+              <h4>{{ part.title }}</h4>
+            }
+            <div [innerHTML]="part.html"></div>
+          }
+        </div>
+      }
+    </article>
+  } @empty {
+    @if (garden()) {
+      <p>Още няма записи за&nbsp;{{ year() }}.</p>
+    }
+  }
+</div>
