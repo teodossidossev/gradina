@@ -7,13 +7,22 @@ import {
   type Harvest,
 } from '../../../shared/crops.ts';
 import type { Day } from '../../../shared/day.ts';
-import type { Bed, Crop, Garden, Planting, Variety } from '../../../shared/garden.ts';
-import { countOf, placesOf, type EventKind, type GardenEvent } from '../../../shared/season.ts';
+import type { Bed, Planting } from '../../../shared/garden.ts';
+import { placesOf } from '../../../shared/season.ts';
+import { NBSP } from '../../../shared/words.ts';
 import type { Tick, Week, Work } from '../../../shared/works.ts';
 import { dottedLines } from './plants';
 
-// Keeps a number and what it counts on one line.
-export const NBSP = ' ';
+// Handed on, so that the pages have all their words from here.
+export {
+  aboutWords,
+  countWords,
+  EVENT_WORDS,
+  NBSP,
+  sortsOf,
+  sortWords,
+  type Sort,
+} from '../../../shared/words.ts';
 
 export const MONTHS: readonly string[] = [
   'януари',
@@ -138,8 +147,6 @@ function numberWords(value: number, decimals = DECIMALS): string {
 }
 
 const cm = (length: number): string => `${numberWords(length)}${NBSP}см`;
-
-export const countWords = (count: number): string => `${count}${NBSP}бр.`;
 
 // As exact as a forecast is: grams below a kilogram, one decimal below ten, also when it is a zero,
 // and whole ones from there. The rounded weight decides, so 999,6 g are „1,0 кг“ and 9,96 kg „10 кг“.
@@ -278,39 +285,4 @@ export function layoutWords(bed: Bed, planting: Planting): string {
   return dottedLines(bed, planting) === null
     ? `на ${cm(inRow)} един от друг, ${count}${NBSP}реда на ${cm(betweenRows)}`
     : `в редове през ${cm(betweenRows)}`;
-}
-
-export const EVENT_WORDS: Record<EventKind, string> = {
-  sow_seedlings: 'Засей разсад',
-  sow: 'Засей',
-  plant: 'Засади',
-  harvest: 'Започни да береш',
-  clear: 'Извади',
-};
-
-// What is counted when it happens. Picking and clearing are about the whole planting.
-const COUNTED: readonly EventKind[] = ['sow_seedlings', 'sow', 'plant'];
-
-// What an event is about, after its own word: „Домат Ранна зора, 8 бр.“.
-export function aboutWords(event: GardenEvent, sort: Sort | undefined): string {
-  const amount = COUNTED.includes(event.kind) ? `, ${countWords(countOf(event))}` : '';
-  return (sort === undefined ? '' : sortWords(sort)) + amount;
-}
-
-export interface Sort {
-  crop: Crop;
-  variety: Variety;
-}
-
-export const sortWords = ({ crop, variety }: Sort): string => `${crop.name} ${variety.name}`;
-
-// Every variety with its crop, by the id of the variety.
-export function sortsOf({ crops, varieties }: Garden): Map<string, Sort> {
-  const cropOf = new Map(crops.map((crop) => [crop.id, crop]));
-  return new Map(
-    varieties.flatMap((variety): [string, Sort][] => {
-      const crop = cropOf.get(variety.crop);
-      return crop === undefined ? [] : [[variety.id, { crop, variety }]];
-    }),
-  );
 }
