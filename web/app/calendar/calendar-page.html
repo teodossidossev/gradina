@@ -29,19 +29,40 @@
   </div>
 
   @if (garden(); as garden) {
-    @if (late().length > 0) {
+    @let view = lateView();
+    @if (view.hasLine || view.isOpen) {
       <section class="part late" aria-labelledby="late-heading">
         <h2 id="late-heading">Закъсняло</h2>
         <div class="card">
-          <app-work-list
-            [garden]="garden"
-            [works]="late()"
-            [ticks]="pageTicks.all()"
-            [refused]="pageTicks.refused()"
-            [year]="year()"
-            [(open)]="openNotes"
-            (tickChange)="pageTicks.change($event)"
-          />
+          @if (view.hasLine) {
+            <div class="line">
+              <span id="late-words">{{ lateWords() }}</span>
+              <button
+                type="button"
+                [attr.aria-expanded]="view.isOpen"
+                [attr.aria-controls]="view.isOpen ? 'late-works' : null"
+                aria-describedby="late-heading late-words"
+                (click)="toggleLate()"
+              >
+                {{ view.isOpen ? 'Скрий' : 'Покажи' }}
+              </button>
+              @if (!view.isOpen && isLateRefused()) {
+                <p class="refused" role="alert">Има отметка, която не се записа.</p>
+              }
+            </div>
+          }
+          @if (view.isOpen) {
+            <app-work-list
+              id="late-works"
+              [garden]="garden"
+              [works]="late()"
+              [ticks]="pageTicks.all()"
+              [refused]="pageTicks.refused()"
+              [year]="year()"
+              [(open)]="openNotes"
+              (tickChange)="pageTicks.change($event)"
+            />
+          }
         </div>
       </section>
     }

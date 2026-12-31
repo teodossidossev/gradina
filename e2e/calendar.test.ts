@@ -146,9 +146,9 @@ const longTickOf = (work: string): Tick => ({
 });
 
 // A window so wide, for a finger on a phone, and the ticks that its server has.
-const openWindow = async (browser: Browser, width: number) => {
+const openWindow = async (browser: Browser, width: number, height = 844) => {
   const hasTouch = width < 700;
-  const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch });
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch });
   const page = await context.newPage();
   await page.clock.setFixedTime(new Date('2027-06-28T12:00:00'));
   await serve(page);
@@ -182,20 +182,114 @@ test('at 360 px a refused removal leaves both texts of the row whole, one below 
   await context.close();
 });
 
+// Every tick is kept as this one.
+const keepTicks = (page: Page, ticks: Tick[], tickOf: (work: string) => Tick): Promise<unknown> =>
+  page.route('**/api/ticks/*', async (route) => {
+    const tick = tickOf(decodeURIComponent(route.request().url().split('/').at(-1)!));
+    ticks.push(tick);
+    await route.fulfill({ json: tick });
+  });
+
+const late = (page: Page): Locator => page.getByRole('region', { name: 'Закъсняло' });
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  test.describe(`many late works at ${width} x ${height}`, () => {
+    const button = (page: Page): Locator =>
+      late(page).getByRole('button', { name: /Покажи|Скрий/ });
+    const thisWeek = (page: Page): Locator =>
+      page.getByRole('heading', { name: 'Тази седмица, 28 юни – 4 юли' });
+
+    // On this day the sample has 21 late works.
+    const open = async (browser: Browser) => {
+      const { context, page, ticks } = await openWindow(browser, width, height);
+      await keepTicks(page, ticks, (work) => ({ work, day: '2027-06-28', who: 'Гост' }));
+      await page.goto('/calendar');
+      await expect(late(page)).toContainText('21 работи без отметка');
+      await page.evaluate(() => document.fonts.ready);
+      return { context, page };
+    };
+
+    test('are one line, and the week of today is in view', async ({ browser }) => {
+      const { context, page } = await open(browser);
+      await expect(late(page).getByRole('checkbox')).toHaveCount(0);
+      const words = await late(page).getByText('без отметка').boundingBox();
+      const pressed = await button(page).boundingBox();
+      expect(words!.y).toBeGreaterThanOrEqual(pressed!.y);
+      expect(words!.y + words!.height).toBeLessThanOrEqual(pressed!.y + pressed!.height);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      await expect(thisWeek(page)).toBeInViewport({ ratio: 1 });
+      await context.close();
+    });
+
+    test('open below the button, are counted while they are ticked, and close', async ({
+      browser,
+    }) => {
+      const { context, page } = await open(browser);
+      // A page that is scrolled a little must not jump either.
+      await page.evaluate(() => window.scrollTo(0, 30));
+      const place = await button(page).boundingBox();
+      const isInPlace = async (): Promise<void> => {
+        const now = await button(page).boundingBox();
+        expect([now!.x, now!.y]).toEqual([place!.x, place!.y]);
+      };
+
+      await button(page).click();
+      const boxes = late(page).getByRole('checkbox');
+      await expect(boxes).toHaveCount(21);
+      await isInPlace();
+      await boxes.nth(1).check();
+      await expect(late(page)).toContainText('20 работи без отметка');
+      await expect(late(page).getByText('свършено на')).toHaveCount(1);
+      await expect(boxes).toHaveCount(21);
+      await isInPlace();
+
+      await button(page).click();
+      await expect(boxes).toHaveCount(0);
+      await expect(late(page)).toContainText('20 работи без отметка');
+      await isInPlace();
+      await context.close();
+    });
+
+    test('open, are ticked and close with the keyboard alone', async ({ browser }) => {
+      const { context, page } = await open(browser);
+      await strip(page).focus();
+      await page.keyboard.press('Tab');
+      await expect(button(page)).toBeFocused();
+      await expect(button(page)).toHaveAccessibleDescription(/^Закъсняло 21\sработи без отметка$/);
+      await page.keyboard.press('Enter');
+      await expect(button(page)).toHaveText('Скрий');
+      await expect(button(page)).toBeFocused();
+
+      await page.keyboard.press('Tab');
+      const first = late(page).getByRole('checkbox').first();
+      await expect(first).toBeFocused();
+      await page.keyboard.press('Space');
+      await expect(first).toBeChecked();
+      await expect(late(page)).toContainText('20 работи без отметка');
+
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Space');
+      await expect(late(page).getByRole('checkbox')).toHaveCount(0);
+      await expect(button(page)).toHaveText('Покажи');
+      await expect(button(page)).toBeFocused();
+      await context.close();
+    });
+  });
+}
+
 // The widths between are those at which the rows change how they stand.
 for (const width of [1440, 1024, 768, 700, 390, 360]) {
   test(`at ${width} px nothing scrolls sideways, also with long names in the rows`, async ({
     browser,
   }) => {
     const { context, page, ticks, hasTouch } = await openWindow(browser, width);
-    await page.route('**/api/ticks/*', async (route) => {
-      const tick = longTickOf(decodeURIComponent(route.request().url().split('/').at(-1)!));
-      ticks.push(tick);
-      await route.fulfill({ json: tick });
-    });
+    await keepTicks(page, ticks, longTickOf);
 
     for (const [address, rows] of [
-      ['/calendar', 20],
+      ['/calendar', 40],
       ['/', 2],
     ] as const) {
       ticks.length = 0;
@@ -204,6 +298,15 @@ for (const width of [1440, 1024, 768, 700, 390, 360]) {
       await expect(boxes.first()).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       expect(await sidewaysOf(page)).toBe(0);
+      if (address === '/calendar') {
+        const show = late(page).getByRole('button', { name: 'Покажи' });
+        if (hasTouch) {
+          expect((await show.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        }
+        await show.click();
+        await expect(late(page).getByRole('checkbox')).toHaveCount(21);
+        expect(await sidewaysOf(page)).toBe(0);
+      }
       const count = await boxes.count();
       expect(count).toBeGreaterThanOrEqual(rows);
       if (hasTouch) {
