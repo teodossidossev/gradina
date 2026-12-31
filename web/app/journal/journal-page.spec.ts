@@ -14,8 +14,19 @@ import sample from '../../../samples/garden.json';
 import { routes } from '../app.routes';
 import { EVENT_SOURCE } from '../garden/garden-data';
 import { NBSP, TODAY } from '../garden/words';
+import { SHRINK_PHOTO, type ShrunkPhoto } from './shrink-photo';
 
 const garden = sample as Garden;
+
+// What stands for a photo of this name once it is made anew.
+const srcOf = (name: string): string => `data:image/jpeg;base64,${btoa(name)}`;
+const shrunk = (name: string): ShrunkPhoto => ({
+  jpeg: new Blob([name], { type: 'image/jpeg' }),
+  src: srcOf(name),
+});
+
+// The name of a photo on the server, of one character over and over.
+const kept = (character: string): string => `${character.repeat(64)}.jpg`;
 
 // The garden with these as its only entries, of words alone when they say nothing more.
 const withJournal = (...entries: Partial<JournalEntry>[]): Garden => ({
@@ -50,9 +61,17 @@ describe('JournalPage', () => {
   let harness: RouterTestingHarness;
   let page: HTMLElement;
   let today: string;
+  let shrink: (file: Blob) => Promise<ShrunkPhoto>;
 
   beforeEach(() => {
     today = '2027-06-28';
+    shrink = async (file) => {
+      const { name } = file as File;
+      if (name.startsWith('broken')) {
+        throw new Error('This is no picture.');
+      }
+      return shrunk(name);
+    };
     vi.useFakeTimers();
   });
 
@@ -71,6 +90,7 @@ describe('JournalPage', () => {
         provideLocationMocks(),
         { provide: EVENT_SOURCE, useValue: () => line },
         { provide: TODAY, useValue: () => today },
+        { provide: SHRINK_PHOTO, useValue: (file: Blob) => shrink(file) },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -199,6 +219,35 @@ describe('JournalPage', () => {
         varieties: renamed(body.varieties, 'tomato-dawn'),
       });
       expect(about()).toEqual(['Нов Домат Нов Ранна зора · Нов Оранжерия запад']);
+    });
+
+    it('show their photos under their words, each as a link to itself in the same window', async () => {
+      const photos = [kept('a'), kept('b')];
+      const treatment = 'Отстрани листата.';
+      await open('/journal', withJournal({ day: '2027-06-28', photos, treatment }, {}));
+      const [without, entry] = entries();
+      const links = [...entry!.querySelectorAll('.photos a')];
+      expect(
+        links.map((link) => {
+          const picture = link.querySelector('img')!;
+          return [
+            link.getAttribute('href'),
+            link.getAttribute('target'),
+            picture.getAttribute('src'),
+            picture.alt.replaceAll(NBSP, ' '),
+          ];
+        }),
+      ).toEqual([
+        [`/api/photos/${kept('a')}`, null, `/api/photos/${kept('a')}`, 'Снимка 1 от 28 юни'],
+        [`/api/photos/${kept('b')}`, null, `/api/photos/${kept('b')}`, 'Снимка 2 от 28 юни'],
+      ]);
+      expect([...entry!.children].map(({ className }) => className).slice(1, 3)).toEqual([
+        'words',
+        'photos',
+      ]);
+      expect(without!.querySelector('.photos')).toBeNull();
+      // A guest sees them and can change nothing.
+      expect(page.querySelectorAll('button, input')).toHaveLength(0);
     });
 
     it('show a treatment with its parts below „Лечение“, and its own links stay on the year', async () => {
@@ -386,6 +435,44 @@ describe('JournalPage', () => {
       await settle();
     };
 
+    // Also those in a group of fields that is disabled as a whole.
+    const areAllDisabled = (): boolean =>
+      [...page.querySelectorAll('button')].every((one) => one.matches(':disabled'));
+
+    const NOT_OPENED = 'Тази снимка не се отваря. Избери друга.';
+    const picturesIn = (within: Element): HTMLImageElement[] => [
+      ...within.querySelectorAll<HTMLImageElement>('.photos img'),
+    ];
+    const photosIn = (within: Element = newForm()): (string | null)[] =>
+      picturesIn(within).map((one) => one.getAttribute('src'));
+    const photoWords = (within: Element = newForm()): string[] =>
+      picturesIn(within).map(({ alt }) => alt.replaceAll(NBSP, ' '));
+    const removals = (within: Element = newForm()): HTMLButtonElement[] => [
+      ...within.querySelectorAll<HTMLButtonElement>('.photos button'),
+    ];
+    const pressRemoval = async (index: number, within?: Element): Promise<void> => {
+      const button = removals(within)[index]!;
+      button.focus();
+      button.click();
+      await settle();
+    };
+    // As the browser tells once somebody has chosen in its window.
+    const choosePhotos = async (
+      names: string[],
+      within: Element = newForm(),
+      words = 'Избери снимка',
+    ): Promise<void> => {
+      const isCamera = words === 'Снимай';
+      const input = [...within.querySelectorAll<HTMLInputElement>('[type="file"]')].find(
+        (one) => one.hasAttribute('capture') === isCamera,
+      )!;
+      buttonIn(within, words).focus();
+      const files = names.map((name) => new File([name], name));
+      Object.defineProperty(input, 'files', { configurable: true, value: files });
+      input.dispatchEvent(new Event('change'));
+      await settle();
+    };
+
     const expectWrite = (method: string, url: string, body: unknown = null): TestRequest => {
       const write = http.expectOne({ method, url });
       expect(write.request.body).toEqual(body);
@@ -520,6 +607,140 @@ describe('JournalPage', () => {
       });
     });
 
+    describe('the photos of a form', () => {
+      it('are seen before „Запиши“, and each can be taken away', async () => {
+        await openAsOwner();
+        await choosePhotos(['leaf', 'root']);
+        await choosePhotos(['fruit'], newForm(), 'Снимай');
+        expect(photosIn()).toEqual([srcOf('leaf'), srcOf('root'), srcOf('fruit')]);
+        expect(photoWords()).toEqual(['Снимка 1', 'Снимка 2', 'Снимка 3']);
+        expect(removals().map((one) => [plain(one), one.getAttribute('aria-label')])).toEqual([
+          ['Махни', 'Махни снимка 1'],
+          ['Махни', 'Махни снимка 2'],
+          ['Махни', 'Махни снимка 3'],
+        ]);
+
+        await pressRemoval(1);
+        expect(photosIn()).toEqual([srcOf('leaf'), srcOf('fruit')]);
+        expect(document.activeElement).toBe(removals()[1]);
+        await pressRemoval(1);
+        expect(document.activeElement).toBe(removals()[0]);
+        await pressRemoval(0);
+        expect(photosIn()).toEqual([]);
+        expect(document.activeElement).toBe(buttonIn(newForm(), 'Избери снимка'));
+      });
+
+      it('come from the pictures of the device, or one from its camera', async () => {
+        await openAsOwner();
+        const opened: HTMLInputElement[] = [];
+        for (const input of newForm().querySelectorAll<HTMLInputElement>('[type="file"]')) {
+          input.addEventListener('click', () => opened.push(input));
+        }
+        await press(newForm(), 'Избери снимка');
+        await press(newForm(), 'Снимай');
+        expect(
+          opened.map((input) => [input.accept, input.multiple, input.getAttribute('capture')]),
+        ).toEqual([
+          ['image/*', true, null],
+          ['image/*', false, 'environment'],
+        ]);
+      });
+
+      it('are up to 6: with 5 one more can be chosen, and with 6 none', async () => {
+        await openAsOwner();
+        const areDisabled = (): boolean[] =>
+          ['Избери снимка', 'Снимай'].map((words) => buttonIn(newForm(), words).disabled);
+        await choosePhotos(['1', '2', '3', '4', '5']);
+        expect(areDisabled()).toEqual([false, false]);
+        await choosePhotos(['6']);
+        expect(photosIn()).toHaveLength(6);
+        expect(areDisabled()).toEqual([true, true]);
+        expect(document.activeElement).toBe(removals()[5]);
+        await pressRemoval(5);
+        expect(areDisabled()).toEqual([false, false]);
+      });
+
+      it('are the first of those that are chosen when there is no place for all', async () => {
+        await openAsOwner();
+        await choosePhotos(['1', '2', '3', '4']);
+        await choosePhotos(['5', '6', '7', '8']);
+        expect(photosIn()).toEqual(['1', '2', '3', '4', '5', '6'].map(srcOf));
+      });
+
+      it('leave no place for another in the correction of an entry with 6', async () => {
+        const photos = ['1', '2', '3', '4', '5', '6'].map(kept);
+        await openAsOwner('/journal', having({ photos }));
+        await press(entryAt(1), 'Поправи');
+        expect(buttonIn(entryAt(1), 'Избери снимка').disabled).toBe(true);
+        expect(buttonIn(entryAt(1), 'Снимай').disabled).toBe(true);
+        await pressRemoval(0, entryAt(1));
+        expect(buttonIn(entryAt(1), 'Избери снимка').disabled).toBe(false);
+        expect(buttonIn(entryAt(1), 'Снимай').disabled).toBe(false);
+      });
+
+      it('do not have a file that does not open, and the form says so until the next choice', async () => {
+        await openAsOwner();
+        await choosePhotos(['broken']);
+        expect(photosIn()).toEqual([]);
+        expect(wordsIn(newForm())).toEqual([NOT_OPENED]);
+        await choosePhotos(['leaf']);
+        expect(photosIn()).toEqual([srcOf('leaf')]);
+        expect(wordsIn(newForm())).toEqual([]);
+      });
+
+      it('have those that open when one between them does not', async () => {
+        await openAsOwner();
+        await choosePhotos(['leaf', 'broken', 'root']);
+        expect(photosIn()).toEqual([srcOf('leaf'), srcOf('root')]);
+        expect(wordsIn(newForm())).toEqual([NOT_OPENED]);
+      });
+
+      it('stay as they are when nothing is chosen after all', async () => {
+        await openAsOwner();
+        await choosePhotos(['leaf', 'broken']);
+        await choosePhotos([]);
+        expect(photosIn()).toEqual([srcOf('leaf')]);
+        expect(wordsIn(newForm())).toEqual([NOT_OPENED]);
+      });
+
+      it('cannot be left behind: the form is not saved while one is still opening', async () => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        let open: () => void = () => undefined;
+        shrink = () => new Promise((resolve) => (open = () => resolve(shrunk('leaf'))));
+        await choosePhotos(['leaf']);
+        const areDisabled = (): boolean[] =>
+          ['Избери снимка', 'Снимай', 'Запиши'].map((words) => buttonIn(newForm(), words).disabled);
+        expect(areDisabled()).toEqual([true, true, true]);
+        open();
+        await settle();
+        expect(photosIn()).toEqual([srcOf('leaf')]);
+        expect(areDisabled()).toEqual([false, false, false]);
+        expect(document.activeElement).toBe(buttonIn(newForm(), 'Избери снимка'));
+      });
+
+      it('keep the day on which the first was chosen, as words do', async () => {
+        await openAsOwner();
+        await choosePhotos(['leaf']);
+        today = '2027-06-29';
+        await readAgain(garden);
+        expect(fieldOf('Ден').value).toBe('2027-06-28');
+        expect(photosIn()).toEqual([srcOf('leaf')]);
+      });
+
+      it('begin with those of the entry in a correction', async () => {
+        await openAsOwner('/journal', having({ photos: [kept('a'), kept('b')] }));
+        await press(entryAt(1), 'Поправи');
+        await choosePhotos(['leaf'], entryAt(1));
+        expect(photosIn(entryAt(1))).toEqual([
+          `/api/photos/${kept('a')}`,
+          `/api/photos/${kept('b')}`,
+          srcOf('leaf'),
+        ]);
+        expect(photosIn()).toEqual([]);
+      });
+    });
+
     describe('a new entry', () => {
       it('has everything that was written, and no button can be pressed until the garden is read', async () => {
         await openAsOwner('/journal?bed=crate-1');
@@ -537,8 +758,6 @@ describe('JournalPage', () => {
           kg: 2.5,
         };
         const adding = expectWrite('POST', '/api/journal', sent);
-        const areAllDisabled = (): boolean =>
-          [...page.querySelectorAll('button')].every((one) => one.disabled);
         expect(areAllDisabled()).toBe(true);
         await keep(adding, ADDED);
         expect(areAllDisabled()).toBe(true);
@@ -811,7 +1030,12 @@ describe('JournalPage', () => {
         ]);
         expect(fieldOf('Лечение', entryAt(1)).value).toBe(blight.treatment);
         expect((fieldOf('Лечение', entryAt(1)) as HTMLTextAreaElement).maxLength).toBe(2000);
-        expect(textsOf('button', entryAt(1))).toEqual(['Запиши', 'Откажи']);
+        expect(textsOf('button', entryAt(1))).toEqual([
+          'Избери снимка',
+          'Снимай',
+          'Запиши',
+          'Откажи',
+        ]);
         expect(document.activeElement).toBe(fieldOf(WORDS, entryAt(1)));
 
         await press(entryAt(1), 'Откажи');
@@ -928,6 +1152,256 @@ describe('JournalPage', () => {
         await finish(again, { number: 2 }, having({ text: 'Второ' }));
         expect(textsOf('.words')).toEqual(['Второ']);
         expect(fieldOf(WORDS, entryAt(0)).value).toBe('Първо');
+      });
+    });
+
+    describe('saving with photos', () => {
+      const [A, B, C] = [kept('a'), kept('b'), kept('c')];
+      const twoPhotos = having({ photos: [A, B] });
+      // The next photo on its way, by what stands for its bytes.
+      const expectPhoto = async (name: string): Promise<TestRequest> => {
+        const sending = http.expectOne({ method: 'POST', url: '/api/photos' });
+        const body = sending.request.body as Blob;
+        expect([body.type, await body.text()]).toEqual(['image/jpeg', name]);
+        return sending;
+      };
+      const writeWithTwo = async (): Promise<void> => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        await choosePhotos(['leaf', 'root']);
+        await press(newForm(), 'Запиши');
+      };
+      const expectBothKept = (): void => {
+        expect(wordsIn(newForm())).toEqual([NOT_SAVED]);
+        expect(fieldOf(WORDS).value).toBe('Полях');
+        expect(photosIn()).toEqual([srcOf('leaf'), srcOf('root')]);
+        expect(document.activeElement).toBe(buttonIn(newForm(), 'Запиши'));
+      };
+      const entryWithTwo = { ...plainEntry('Полях'), photos: [A, B] };
+
+      it('sends them one after the other and then the entry with their names in their order', async () => {
+        await writeWithTwo();
+        const first = await expectPhoto('leaf');
+        expect(areAllDisabled()).toBe(true);
+        await keep(first, { name: A });
+        const second = await expectPhoto('root');
+        expect(areAllDisabled()).toBe(true);
+        await keep(second, { name: B });
+        const adding = expectWrite('POST', '/api/journal', entryWithTwo);
+        expect(areAllDisabled()).toBe(true);
+        await keep(adding, ADDED);
+        expect(areAllDisabled()).toBe(true);
+        await answer(withAdded(entryWithTwo), true);
+        expect(standsIn()).toEqual(EMPTY);
+        expect(photosIn()).toEqual([]);
+        expect(buttonIn(newForm(), 'Избери снимка').matches(':disabled')).toBe(false);
+        expect(document.activeElement).toBe(entryAt(1));
+      });
+
+      it.each<[string, (sending: TestRequest) => Promise<void>]>([
+        [
+          'is refused',
+          async (sending) => {
+            await refuse(sending, 413, { error: 'too_large' });
+            await answer(garden, true);
+          },
+        ],
+        [
+          'does not come to the server',
+          async (sending) => {
+            sending.error(new ProgressEvent('error'));
+            await settle();
+          },
+        ],
+        [
+          'has no answer in a minute',
+          async () => {
+            await vi.advanceTimersByTimeAsync(59_999);
+            await settle();
+            expect(areAllDisabled()).toBe(true);
+            await vi.advanceTimersByTimeAsync(1);
+            await settle();
+          },
+        ],
+      ])(
+        'keeps the words and both photos when the second %s, and the next press sends all again',
+        async (_, fail) => {
+          await writeWithTwo();
+          await keep(await expectPhoto('leaf'), { name: A });
+          await fail(await expectPhoto('root'));
+          http.expectNone('/api/journal');
+          expectBothKept();
+
+          await press(newForm(), 'Запиши');
+          expect(wordsIn(newForm())).toEqual([]);
+          await keep(await expectPhoto('leaf'), { name: A });
+          await keep(await expectPhoto('root'), { name: B });
+          const adding = expectWrite('POST', '/api/journal', entryWithTwo);
+          await finish(adding, ADDED, withAdded(entryWithTwo));
+        },
+      );
+
+      it('sends no other photo when the first fails', async () => {
+        await writeWithTwo();
+        await refuse(await expectPhoto('leaf'), 500, {});
+        http.expectNone('/api/photos');
+        await answer(garden, true);
+        expectBothKept();
+      });
+
+      it('keeps the words and the photos when the entry after them fails', async () => {
+        await writeWithTwo();
+        await keep(await expectPhoto('leaf'), { name: A });
+        await keep(await expectPhoto('root'), { name: B });
+        await refuse(expectWrite('POST', '/api/journal', entryWithTwo), 500, {});
+        await answer(garden, true);
+        expectBothKept();
+      });
+
+      it('gives every photo and the entry a time of its own for the answer', async () => {
+        await writeWithTwo();
+        const first = await expectPhoto('leaf');
+        await vi.advanceTimersByTimeAsync(50_000);
+        await keep(first, { name: A });
+        const second = await expectPhoto('root');
+        await vi.advanceTimersByTimeAsync(50_000);
+        await keep(second, { name: B });
+        const adding = expectWrite('POST', '/api/journal', entryWithTwo);
+        await vi.advanceTimersByTimeAsync(14_000);
+        await finish(adding, ADDED, withAdded(entryWithTwo));
+        expect(standsIn()).toEqual(EMPTY);
+      });
+
+      it('says nothing of them when the only one was taken away again', async () => {
+        await openAsOwner();
+        await write(WORDS, 'Полях');
+        await choosePhotos(['leaf']);
+        await pressRemoval(0);
+        await press(newForm(), 'Запиши');
+        const adding = expectWrite('POST', '/api/journal', plainEntry('Полях'));
+        expect(adding.request.body).not.toHaveProperty('photos');
+        await finish(adding, ADDED, withAdded({}));
+      });
+
+      it('of a correction keeps the words and all photos when the new one fails', async () => {
+        await openAsOwner('/journal', having({ photos: [A] }));
+        await press(entryAt(1), 'Поправи');
+        await write(WORDS, 'Друго', entryAt(1));
+        await choosePhotos(['leaf'], entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        await refuse(await expectPhoto('leaf'), 500, {});
+        http.expectNone(BLIGHT);
+        await answer(having({ photos: [A] }), true);
+        expect(wordsIn(entryAt(1))).toEqual([NOT_SAVED]);
+        expect(fieldOf(WORDS, entryAt(1)).value).toBe('Друго');
+        expect(photosIn(entryAt(1))).toEqual([`/api/photos/${A}`, srcOf('leaf')]);
+      });
+
+      it('of a correction that is not kept after its photo sends all of it again', async () => {
+        const before = having({ photos: [A] });
+        await openAsOwner('/journal', before);
+        await press(entryAt(1), 'Поправи');
+        await choosePhotos(['leaf'], entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        await keep(await expectPhoto('leaf'), { name: B });
+        await refuse(expectWrite('PATCH', BLIGHT, { photos: [A, B] }), 500, {});
+        await answer({ ...before }, true);
+        expect(wordsIn(entryAt(1))).toEqual([NOT_SAVED]);
+        expect(photosIn(entryAt(1))).toEqual([`/api/photos/${A}`, srcOf('leaf')]);
+
+        await press(entryAt(1), 'Запиши');
+        await keep(await expectPhoto('leaf'), { name: B });
+        const patch = expectWrite('PATCH', BLIGHT, { photos: [A, B] });
+        await finish(patch, { number: 2 }, twoPhotos);
+      });
+
+      it('of a correction without one of two sends the name of the other alone', async () => {
+        await openAsOwner('/journal', twoPhotos);
+        await press(entryAt(1), 'Поправи');
+        await pressRemoval(0, entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        const patch = expectWrite('PATCH', BLIGHT, { photos: [B] });
+        await finish(patch, { number: 2 }, having({ photos: [B] }));
+      });
+
+      it('of a correction without any sends an empty list', async () => {
+        await openAsOwner('/journal', having({ photos: [A] }));
+        await press(entryAt(1), 'Поправи');
+        await pressRemoval(0, entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        const patch = expectWrite('PATCH', BLIGHT, { photos: [] });
+        await finish(patch, { number: 2 }, having({ photos: [] }));
+      });
+
+      it('of a correction with one more sends that one, and then the names of all', async () => {
+        await openAsOwner('/journal', twoPhotos);
+        await press(entryAt(1), 'Поправи');
+        await choosePhotos(['leaf'], entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        await keep(await expectPhoto('leaf'), { name: C });
+        const patch = expectWrite('PATCH', BLIGHT, { photos: [A, B, C] });
+        await finish(patch, { number: 2 }, having({ photos: [A, B, C] }));
+      });
+
+      describe('of a correction in which a photo of the entry is taken away and chosen again', () => {
+        const chooseAgain = async (index: number): Promise<void> => {
+          await openAsOwner('/journal', twoPhotos);
+          await press(entryAt(1), 'Поправи');
+          await pressRemoval(index, entryAt(1));
+          await choosePhotos(['again'], entryAt(1));
+        };
+        // The server gives the photo the name that it had.
+        const saveAs = async (name: string): Promise<void> => {
+          await press(entryAt(1), 'Запиши');
+          await keep(await expectPhoto('again'), { name });
+        };
+
+        it('sends no correction when nothing else is changed, and ends as one that is kept', async () => {
+          await chooseAgain(1);
+          await saveAs(B);
+          http.expectNone(BLIGHT);
+          expect(areAllDisabled()).toBe(true);
+          await answer({ ...twoPhotos }, true);
+          expect(photosIn(entryAt(1))).toEqual([`/api/photos/${A}`, `/api/photos/${B}`]);
+          // Without „Върни“, because there is nothing to take back.
+          expect(textsOf('button', entryAt(1))).toEqual(['Поправи', 'Махни']);
+          expect(document.activeElement).toBe(entryAt(1));
+        });
+
+        it('sends the other changes without the photos', async () => {
+          await chooseAgain(1);
+          await write(WORDS, 'Друго', entryAt(1));
+          await saveAs(B);
+          const patch = expectWrite('PATCH', BLIGHT, { text: 'Друго' });
+          await finish(patch, { number: 2 }, having({ text: 'Друго', photos: [A, B] }));
+        });
+
+        it('sends the photos when their order is another one now', async () => {
+          await chooseAgain(0);
+          await saveAs(A);
+          const patch = expectWrite('PATCH', BLIGHT, { photos: [B, A] });
+          await finish(patch, { number: 2 }, having({ photos: [B, A] }));
+        });
+      });
+
+      it('of a correction of the words alone sends no photos', async () => {
+        await openAsOwner('/journal', twoPhotos);
+        await press(entryAt(1), 'Поправи');
+        await write(WORDS, 'Видях мана.', entryAt(1));
+        await press(entryAt(1), 'Запиши');
+        const text = 'Видях мана.';
+        const patch = expectWrite('PATCH', BLIGHT, { text });
+        await finish(patch, { number: 2 }, having({ text, photos: [A, B] }));
+      });
+
+      it.each([
+        ['with photos', twoPhotos],
+        ['with an empty list of them', having({ photos: [] })],
+      ])('of a correction that changes nothing of an entry %s sends nothing', async (_, body) => {
+        await openAsOwner('/journal', body);
+        await press(entryAt(1), 'Поправи');
+        await press(entryAt(1), 'Запиши');
+        expect(textsOf('.words')).toEqual([picking.text, blight.text]);
       });
     });
 

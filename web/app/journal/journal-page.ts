@@ -20,7 +20,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { isDay } from '../../../shared/day.ts';
 import type { Garden, JournalEntry } from '../../../shared/garden.ts';
-import { journalYears, newestFirst } from '../../../shared/journal.ts';
+import { journalYears, MOST_PHOTOS, newestFirst } from '../../../shared/journal.ts';
 import { GardenData, remove, set } from '../garden/garden-data';
 import {
   dayWords,
@@ -33,7 +33,14 @@ import {
 } from '../garden/words';
 import { lowered, partsOf } from '../notes/markdown';
 import { SiteNav } from '../site-nav';
-import { JournalData, type EntryFields, type OnOver } from './journal-data';
+import {
+  areSamePhotos,
+  JournalData,
+  type EntryFields,
+  type OnOver,
+  type Photo,
+} from './journal-data';
+import { SHRINK_PHOTO } from './shrink-photo';
 
 const YEAR = /^[0-9]{4}$/;
 
@@ -58,6 +65,13 @@ interface Fields {
   treatment: string;
 }
 
+interface FormPhoto {
+  // What is saved of it.
+  saved: Photo;
+  // The address of its picture.
+  src: string;
+}
+
 // A new entry, or the correction of one.
 interface EntryForm {
   // The beginning of the ids of its fields.
@@ -65,6 +79,11 @@ interface EntryForm {
   // The entry as it was when its correction began, or null for a new one.
   corrected: JournalEntry | null;
   fields: WritableSignal<Fields>;
+  photos: WritableSignal<readonly FormPhoto[]>;
+  // Whether chosen files are still on their way to `photos`.
+  isOpening: WritableSignal<boolean>;
+  // Whether one of those that were chosen last is no picture for this browser.
+  isUnopened: WritableSignal<boolean>;
   // Why it is not saved, below the kilograms and beside the button.
   isKgWrong: WritableSignal<boolean>;
   isRefused: WritableSignal<boolean>;
@@ -105,6 +124,7 @@ export class JournalPage {
   private readonly data = inject(GardenData);
   private readonly changes = inject(JournalData);
   private readonly askToday = inject(TODAY);
+  private readonly shrink = inject(SHRINK_PHOTO);
 
   private readonly query = toSignal(this.route.queryParamMap, { requireSync: true });
   // Where the reader stood on the map. The day there may be of another year than this page.
@@ -186,12 +206,65 @@ export class JournalPage {
 
   protected write(form: EntryForm, name: keyof Fields, event: Event): void {
     const { value } = event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
-    // Whatever is written is of the day and the bed that stand beside it now.
-    const beside = { day: this.dayOf(form), bed: this.bedOf(form) };
-    form.fields.update((fields) => ({ ...fields, ...beside, [name]: value }));
+    this.keepDayAndBed(form);
+    form.fields.update((fields) => ({ ...fields, [name]: value }));
     if (name === 'kg') {
       form.isKgWrong.set(false);
     }
+  }
+
+  // Whatever is written or chosen is of the day and the bed that stand beside it now.
+  private keepDayAndBed(form: EntryForm): void {
+    const beside = { day: this.dayOf(form), bed: this.bedOf(form) };
+    form.fields.update((fields) => ({ ...fields, ...beside }));
+  }
+
+  protected canChoose(form: EntryForm): boolean {
+    return !form.isOpening() && form.photos().length < MOST_PHOTOS;
+  }
+
+  protected async choose(
+    form: EntryForm,
+    input: HTMLInputElement,
+    button: HTMLButtonElement,
+    photosAndButtons: HTMLElement,
+  ): Promise<void> {
+    const files = [...(input.files ?? [])].slice(0, MOST_PHOTOS - form.photos().length);
+    // Otherwise the browser would not tell when the same file is chosen again.
+    input.value = '';
+    if (files.length === 0) {
+      return;
+    }
+    form.isUnopened.set(false);
+    form.isOpening.set(true);
+    // One after the other, because a phone has no memory for several large pictures at once.
+    for (const file of files) {
+      try {
+        const { jpeg, src } = await this.shrink(file);
+        this.keepDayAndBed(form);
+        form.photos.update((photos) => [...photos, { saved: jpeg, src }]);
+      } catch {
+        form.isUnopened.set(true);
+      }
+    }
+    form.isOpening.set(false);
+    // With all the photos in their place the button cannot have the keyboard.
+    this.focusNext(button, () =>
+      button.disabled ? removalIn(photosAndButtons, MOST_PHOTOS) : button,
+    );
+  }
+
+  protected takeAway(
+    form: EntryForm,
+    index: number,
+    event: Event,
+    photosAndButtons: HTMLElement,
+  ): void {
+    form.photos.update((photos) => photos.filter((_, place) => place !== index));
+    this.focusNext(
+      event.currentTarget as HTMLElement,
+      () => removalIn(photosAndButtons, index) ?? photosAndButtons.querySelector('button'),
+    );
   }
 
   protected dayOf(form: EntryForm): string {
@@ -209,7 +282,8 @@ export class JournalPage {
   }
 
   protected canSave(form: EntryForm): boolean {
-    return !this.isBusy() && form.fields().text.trim() !== '' && isDay(this.dayOf(form));
+    const isWhole = form.fields().text.trim() !== '' && isDay(this.dayOf(form));
+    return isWhole && !this.isBusy() && !form.isOpening();
   }
 
   protected save(form: EntryForm, event: Event): void {
@@ -230,7 +304,13 @@ export class JournalPage {
 
     const { corrected } = form;
     const changed = corrected === null ? entry : changedFrom(corrected, { ...entry, treatment });
-    if (corrected !== null && Object.keys(changed).length === 0) {
+    const photos = form.photos().map(({ saved }) => saved);
+    // With a new photo only `JournalData` can tell, once the server has given its name.
+    if (
+      corrected !== null &&
+      Object.keys(changed).length === 0 &&
+      areSamePhotos(photos, corrected.photos ?? [])
+    ) {
       this.close(corrected.id);
       return;
     }
@@ -245,9 +325,9 @@ export class JournalPage {
       }
     });
     if (corrected === null) {
-      this.changes.add(entry, onOver);
+      this.changes.add(entry, photos, onOver);
     } else {
-      this.changes.correct(corrected.id, changed, onOver);
+      this.changes.correct(corrected, changed, photos, onOver);
     }
   }
 
@@ -337,6 +417,7 @@ export class JournalPage {
       title: dayWords(entry.day),
       about: aboutOf(entry),
       text: entry.text,
+      photos: (entry.photos ?? []).map(photoAddress),
       treatment: treatmentOf(entry, year),
       isRemoved: !garden.journal.includes(entry),
       correction: this.isOwner() ? this.corrections().get(entry.id) : undefined,
@@ -349,10 +430,23 @@ export class JournalPage {
 const plantValue = (crop: string | null, variety: string | null): string =>
   variety !== null ? `variety/${variety}` : crop !== null ? `crop/${crop}` : '';
 
+const photoAddress = (name: string): string => `/api/photos/${name}`;
+
+// The „Махни“ of the photo in this place, or of the last one. Undefined when there is no photo.
+function removalIn(within: HTMLElement, index: number): HTMLElement | undefined {
+  const removals = [...within.querySelectorAll<HTMLElement>('.photos button')];
+  return removals[index] ?? removals.at(-1);
+}
+
 const formOf = (key: string, corrected: JournalEntry | null, fields: Fields): EntryForm => ({
   key,
   corrected,
   fields: signal(fields),
+  photos: signal(
+    (corrected?.photos ?? []).map((name) => ({ saved: name, src: photoAddress(name) })),
+  ),
+  isOpening: signal(false),
+  isUnopened: signal(false),
   isKgWrong: signal(false),
   isRefused: signal(false),
 });
