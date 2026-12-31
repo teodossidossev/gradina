@@ -51,7 +51,7 @@ export const CODEX: Program = {
 };
 
 function argumentsOf(call: ProgramCall): string[] {
-  const { conversation } = call;
+  const { conversation, photos } = call;
   return [
     'exec',
     ...(conversation === null ? [] : ['resume']),
@@ -69,6 +69,9 @@ function argumentsOf(call: ProgramCall): string[] {
     ...['-c', 'approval_policy="never"'],
     ...['-c', 'sandbox_mode="read-only"'],
     ...SWITCHED_OFF.flatMap((name) => ['--disable', name]),
+    ...photos.flatMap((file) => ['-i', file]),
+    // `-i` takes every word that follows it, so without this the question would be a photo too.
+    ...(photos.length === 0 ? [] : ['--']),
     ...(conversation === null ? [] : [conversation]),
     promptFor(call),
   ];

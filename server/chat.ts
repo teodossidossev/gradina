@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { QUESTIONS_TOLD, type Assistant, type ChatQuestion } from '../shared/chat.ts';
+import type { JournalEntry } from '../shared/garden.ts';
 import { CLAUDE } from './claude.ts';
 import { CODEX } from './codex.ts';
 import { askProgram, type Program, type ProgramCall, type ProgramFailure } from './program.ts';
@@ -17,14 +18,14 @@ export interface ChatOptions {
   withinMs?: number;
 }
 
-export type ChatRefusal = 'closing' | 'no_garden' | 'busy';
+export type ChatRefusal = 'closing' | 'no_garden' | 'no_entry' | 'busy';
 
 export interface GardenChat {
   // The last questions, the oldest first.
   questions(): ChatQuestion[];
-  // Keeps the question and starts the assistant, without waiting for its answer. The port is the one
-  // of this site.
-  ask(question: string, port: number): ChatQuestion | ChatRefusal;
+  // Keeps the question and starts the assistant, without waiting for its answer. The question may be
+  // about the entry of the journal with this id. The port is the one of this site.
+  ask(question: string, entryId: string | undefined, port: number): ChatQuestion | ChatRefusal;
   // The number of the question that waits for its answer from this server, or null. The file alone
   // cannot tell it from one that was interrupted.
   waiting(): number | null;
@@ -49,12 +50,13 @@ export function gardenChat(store: Store, options: ChatOptions): GardenChat {
   const closing = new AbortController();
 
   const told = (kept: KeptQuestion, firstAnswered: number | null): ChatQuestion => {
-    const { number, at, question, answer, isNew } = kept;
+    const { number, at, question, entry, answer, isNew } = kept;
     const state = stateOf(kept, waiting === number);
     return {
       number,
       at,
       question,
+      ...(entry === undefined ? {} : { entry }),
       assistant: kept.assistant,
       state,
       answer,
@@ -101,6 +103,7 @@ export function gardenChat(store: Store, options: ChatOptions): GardenChat {
   // Never rejects, because the next question waits for it.
   async function answer(
     { number, question }: KeptQuestion,
+    entry: JournalEntry | null,
     conversation: string | null,
     port: number,
     deadline: number,
@@ -114,6 +117,8 @@ export function gardenChat(store: Store, options: ChatOptions): GardenChat {
     const call: ProgramCall = {
       number,
       question,
+      entry,
+      photos: (entry?.photos ?? []).map((name) => join(folder, 'photos', name)),
       conversation,
       port,
       folder: place,
@@ -144,12 +149,17 @@ export function gardenChat(store: Store, options: ChatOptions): GardenChat {
       return store.questions(QUESTIONS_TOLD).map((kept) => told(kept, firstAnswered));
     },
 
-    ask(question: string, port: number): ChatQuestion | ChatRefusal {
+    ask(question, entryId, port): ChatQuestion | ChatRefusal {
       if (closing.signal.aborted) {
         return 'closing';
       }
-      if (store.read().garden === null) {
+      const { garden } = store.read();
+      if (garden === null) {
         return 'no_garden';
+      }
+      const entry = garden.journal.find(({ id }) => id === entryId) ?? null;
+      if (entry === null && entryId !== undefined) {
+        return 'no_entry';
       }
       if (waiting !== null) {
         return 'busy';
@@ -159,11 +169,11 @@ export function gardenChat(store: Store, options: ChatOptions): GardenChat {
       // Neither program knows the conversations of the other one.
       const conversation = last?.assistant === assistant ? last.id : null;
       const firstAnswered = store.firstAnswered();
-      const kept = store.addQuestion({ question, assistant });
+      const kept = store.addQuestion({ question, entry: entryId, assistant });
       waiting = kept.number;
       const deadline = performance.now() + withinMs;
       // Two programs at once could write into the same conversation.
-      lastProgram = lastProgram.then(() => answer(kept, conversation, port, deadline));
+      lastProgram = lastProgram.then(() => answer(kept, entry, conversation, port, deadline));
       return told(kept, firstAnswered);
     },
 

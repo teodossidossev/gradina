@@ -886,6 +886,22 @@ test('a question is kept with its answer, also when the file is opened again', (
   assert.equal(ask('А после?').number, 2);
 });
 
+test('a question about an entry keeps it, also when the file is opened again, and another has none', () => {
+  const about = store.addQuestion({
+    question: 'Какво е това?',
+    assistant: 'codex',
+    entry: 'tomato-blight',
+  });
+  assert.equal(about.entry, 'tomato-blight');
+  ask('Кога садя?');
+  store.changeQuestion(1, { answer: 'Мана.' });
+  store.close();
+  store = openStore(folder);
+  const [first, second] = store.questions(50);
+  assert.deepEqual(first, { ...about, answer: 'Мана.' });
+  assert.ok(second !== undefined && !('entry' in second));
+});
+
 test('the last questions come, the oldest first', () => {
   ['едно', 'две', 'три'].forEach((question) => ask(question));
   assert.deepEqual(
