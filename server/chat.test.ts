@@ -296,6 +296,11 @@ test('the program learns to keep the journal, with its treatments apart from the
   assert.match(guide, /read the journal of all years/);
 });
 
+test('the program learns the words of the page for an entry and its treatment', async () => {
+  await askToTheEnd('Днес видях мана.');
+  assert.match(guideIn(lastStart()), /entry of the journal „запис“ and its treatment „Лечение“/);
+});
+
 test('the program runs in a folder of its own, beside Node, without input and without keys', async (t) => {
   const before = { ...process.env };
   t.after(() => {

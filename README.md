@@ -3,7 +3,8 @@
 A site for a vegetable garden: a map of the beds drawn to scale, what stands where on every day of
 the year, and what to sow, plant and harvest when. Changes go in through an MCP server, so an
 assistant such as Claude can make them for you. On the page of the crops an owner also writes how many
-kilograms of a crop are wanted, and changes the number of roots.
+kilograms of a crop are wanted, and changes the number of roots. On the page of the journal an owner
+writes what was seen, done or picked, with photos.
 
 The site is in Bulgarian. It runs on your own computer and is meant to be reached only through your
 own network, for example with [Tailscale](https://tailscale.com/). This repository holds the bare
@@ -267,6 +268,17 @@ npm run garden -- export data/exported.json
   the file has only the names: they themselves are in the folder `photos` of the data.
 - Both use the folder of `GRADINA_DATA`, and the site may run meanwhile.
 
+## Keep a journal
+
+The page „Дневник“ shows what was seen, done or picked in the garden. An owner writes, corrects and
+removes its entries, and every other login only reads them. The assistant in
+[the chat](#ask-on-the-site) writes entries too, when an owner tells it such a thing.
+
+- An entry can have up to 6 photos. The browser makes each one anew before it sends it to the site: with
+  at most 1600 px on the longer side and without the metadata, so without the place where it was taken.
+- Removing a photo or an entry leaves the file of the photo in the folder `photos` of the data, because
+  an undo and the copies need it.
+
 ## Let an assistant work on it
 
 The site has an MCP server at `/mcp`, so an assistant can read the garden and change it for you. Claude
@@ -323,6 +335,11 @@ the page says so at its first answer.
 
 - An owner asks, and every other login reads the conversation. There is one for the whole site, and it
   is kept in the garden's file.
+- „Попитай помощника“ at an entry with photos opens the chat for a question about it. When you send that
+  question, the entry and its photos go to the service of the assistant, which is that of OpenAI for
+  Codex and of Anthropic for Claude Code. The questions after it go on in the same conversation, so
+  the photos can go there again with them. The site itself adds photos to no other question, but for any
+  question the assistant can read the words of the journal.
 - One question is answered at a time, within 3 minutes. The page may be closed meanwhile.
 - The assistant has the instruction to tell you about a large change first and to make it only after you
   have written „да“. Nothing in the site enforces that, but every change can be taken back.
