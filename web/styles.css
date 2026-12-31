@@ -17,6 +17,7 @@
   --nav-mark: var(--growing);
   --title-open: #e6efdf;
   --title-open-edge: #5f7d52;
+  --part-mark: var(--link);
 
   /* What a planting does. */
   --seedling: #7a6bb5;
@@ -77,7 +78,8 @@
   --name-edge: 0.25em;
   --name-ground: 0.3em;
 
-  /* What a finger or a pointer hits. */
+  /* What a finger or a pointer hits, and the least that a finger needs. */
+  --finger-least: 44px;
   --control-height: 36px;
   --control-width: 40px;
   --control-padding: var(--space-3);
@@ -135,9 +137,11 @@
   --season-share: 1;
   --pale-share: 0.5;
 
-  /* The notes: the column of their titles, how wide a text may be, and the cells of its tables. The
-     first column stays in view, so it leaves room for the others on a phone. */
+  /* The notes: the column of their titles and of the parts of the open one, how wide a text may be,
+     and the cells of its tables. The first column stays in view, so it leaves room for the others on
+     a phone. */
   --title-column: 220px;
+  --part-line: 1.25;
   --text-measure: 75ch;
   --note-title-size: 1.75rem;
   --cell-least: 4rem;
@@ -186,8 +190,8 @@
 /* A finger hits less exactly than a mouse. */
 @media (pointer: coarse) {
   :root {
-    --control-height: 44px;
-    --control-width: 44px;
+    --control-height: var(--finger-least);
+    --control-width: var(--finger-least);
   }
 }
 

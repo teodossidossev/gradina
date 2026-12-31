@@ -2,7 +2,7 @@
 
 <div class="content">
   @if (years().length > 0) {
-    <nav class="titles" aria-label="Всички записки">
+    <nav #titlesColumn class="titles" aria-label="Всички записки">
       @for (group of years(); track group.year) {
         <div class="group">
           <p class="year" [id]="'notes-' + group.year">{{ group.year }}</p>
@@ -15,6 +15,14 @@
                   [attr.aria-current]="note.id === open()?.id ? 'page' : null"
                   >{{ note.title }}</a
                 >
+                @if (note.id === open()?.id && listedParts().length > 0) {
+                  <nav #partsInColumn class="parts" aria-label="Части на записката" tabindex="-1">
+                    <ng-container
+                      [ngTemplateOutlet]="partLinks"
+                      [ngTemplateOutletContext]="{ read: readPartKey() }"
+                    />
+                  </nav>
+                }
               </li>
             }
           </ul>
@@ -46,16 +54,9 @@
 
     @if (open()) {
       @if (listedParts().length > 0) {
-        <nav class="parts" aria-label="Части на записката">
-          <ul>
-            @for (part of listedParts(); track part.key) {
-              <li>
-                <a [routerLink]="[]" queryParamsHandling="preserve" [fragment]="part.id">{{
-                  part.title
-                }}</a>
-              </li>
-            }
-          </ul>
+        <!-- The styles show one of the two lists: this one, or the one in the column. -->
+        <nav #partsList id="parts" class="parts" aria-label="Части на записката" tabindex="-1">
+          <ng-container [ngTemplateOutlet]="partLinks" />
         </nav>
       }
       <div #text class="text">
@@ -63,6 +64,11 @@
           @if (part.title !== null) {
             <h2 [id]="part.id">{{ part.title }}</h2>
             <div [innerHTML]="part.html"></div>
+            @if (listedParts().length > 0) {
+              <p class="way-back">
+                <a [href]="address() + '#parts'" (click)="leadToParts($event)">Към частите</a>
+              </p>
+            }
           } @else {
             <div [id]="part.id" [innerHTML]="part.html"></div>
           }
@@ -79,3 +85,19 @@
     }
   </article>
 </div>
+
+<ng-template #partLinks let-read="read">
+  <ul>
+    @for (part of listedParts(); track part.key) {
+      <li>
+        <a
+          [routerLink]="[]"
+          queryParamsHandling="preserve"
+          [fragment]="part.id"
+          [attr.aria-current]="part.key === read ? 'true' : null"
+          >{{ part.title }}</a
+        >
+      </li>
+    }
+  </ul>
+</ng-template>
