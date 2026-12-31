@@ -32,15 +32,17 @@ npm start        # the garden is at http://127.0.0.1:8791/api/garden
 
 The settings are environment variables:
 
-| Name                | Default                  | Meaning                                                                                                                            |
-| ------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `GRADINA_PORT`      | `8791`                   | The port on 127.0.0.1                                                                                                              |
-| `GRADINA_DATA`      | `~/.local/share/gradina` | The folder of the data, as an absolute path                                                                                        |
-| `GRADINA_COPIES`    | `copies` in that folder  | The folder of the nightly copies, as an absolute path                                                                              |
-| `GRADINA_HOSTS`     | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)                                            |
-| `GRADINA_OWNERS`    | empty                    | The Tailscale logins that may change the garden and ask in the chat, with commas. Every other login reads both and ticks off works |
-| `GRADINA_ASSISTANT` | `codex`                  | The program that answers in [the chat](#ask-on-the-site): `codex` or `claude`                                                      |
-| `GRADINA_PLACE`     | empty                    | The latitude and the longitude of the nearest town, for [the forecast](#get-the-forecast): `42.5,25.5`                             |
+| Name                 | Default                  | Meaning                                                                                                                                           |
+| -------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GRADINA_PORT`       | `8791`                   | The port on 127.0.0.1                                                                                                                             |
+| `GRADINA_DATA`       | `~/.local/share/gradina` | The folder of the data, as an absolute path                                                                                                       |
+| `GRADINA_COPIES`     | `copies` in that folder  | The folder of the nightly copies, as an absolute path                                                                                             |
+| `GRADINA_HOSTS`      | empty                    | Further host names under which you open the site, with commas (`garden.example.ts.net`)                                                           |
+| `GRADINA_OWNERS`     | empty                    | The Tailscale logins that may change the garden and ask in the chat, with commas. Every other login reads both and ticks off works                |
+| `GRADINA_ASSISTANT`  | `codex`                  | The program that answers in [the chat](#ask-on-the-site): `codex` or `claude`                                                                     |
+| `GRADINA_PLACE`      | empty                    | The latitude and the longitude of the nearest town, for [the forecast](#get-the-forecast): `42.5,25.5`                                            |
+| `GRADINA_NTFY_TOPIC` | empty                    | The secret topic of ntfy for [the message of the day](#get-the-works-of-the-day-on-your-phone): up to 64 letters a-z and A-Z, digits, `-` and `_` |
+| `GRADINA_ADDRESS`    | empty                    | The whole address of the site, with its port where it has one, for the link in that message: `https://garden.example.ts.net:8443`                 |
 
 Only this computer reaches the port, and whoever uses this computer itself counts as an owner. For
 your other devices see [below](#open-it-on-your-other-devices).
@@ -113,6 +115,33 @@ comes. Without the setting it asks nobody. The service is
 
 http://127.0.0.1:8791/api/weather shows what came. When `days` is empty there although the setting is
 in its place, `journalctl --user -u gradina` tells why.
+
+### Get the works of the day on your phone
+
+At 7 in the morning the site can send the works that begin or end on that day to your phone, through
+[ntfy](https://ntfy.sh/). A day without such works, or with all of them ticked off, has no message.
+
+Choose a long random topic, because whoever knows it reads the messages. This makes one:
+
+```bash
+node -p 'crypto.randomUUID()'
+```
+
+Subscribe to the topic in the ntfy app on your phone. Put it into `~/.config/gradina/env` with the
+address under which you open the site, so that a press on the message opens the calendar on that day,
+and restart the service:
+
+```bash
+GRADINA_NTFY_TOPIC=your-long-random-topic
+GRADINA_ADDRESS=https://garden.example.ts.net
+```
+
+When the address has a port, it belongs there too: `https://garden.example.ts.net:8443`. Without the
+address the message comes without a link, and without the topic no message goes out.
+
+The names of the crops and of their varieties, and the titles of the chores, go to ntfy.sh as they are.
+A message that was not sent does not go out again, and `journalctl --user -u gradina` tells why. When
+the site does not run at 7, that day has no message. A computer that slept at 7 sends it when it wakes.
 
 ### Put a copy back
 

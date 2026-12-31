@@ -13,6 +13,7 @@ Environment=GRADINA_PORT=@PORT@
 Environment="GRADINA_DATA=@DATA@"
 Environment="GRADINA_COPIES=@COPIES@"
 Environment=GRADINA_HOSTS= GRADINA_OWNERS= GRADINA_ASSISTANT= GRADINA_PLACE=
+Environment=GRADINA_NTFY_TOPIC= GRADINA_ADDRESS=
 EnvironmentFile=-@ENV_FILE@
 Restart=on-failure
 RestartSec=5

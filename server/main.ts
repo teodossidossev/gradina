@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nightlyCopies } from './copies.ts';
 import { siteServer } from './http.ts';
+import { dailyReminder } from './reminder.ts';
 import { readSettings, type Settings } from './settings.ts';
 import { openStore, type Store } from './store.ts';
 import { weatherOf } from './weather.ts';
@@ -13,6 +14,8 @@ let settings: Settings;
 let store: Store;
 try {
   settings = readSettings(process.env);
+  // The program of the chat inherits the environment, and the topic is a secret.
+  delete process.env['GRADINA_NTFY_TOPIC'];
   store = openStore(settings.data);
 } catch (error) {
   // Whoever starts the site has to read what to put right, not where the code found it.
@@ -20,8 +23,9 @@ try {
   process.exit(1);
 }
 
-const { port, data, hosts, owners, assistant, place, commit } = settings;
+const { port, data, hosts, owners, assistant, place, topic, address, commit } = settings;
 const copies = nightlyCopies({ data, folder: settings.copies, now: () => new Date() });
+const reminder = dailyReminder({ topic, address, store });
 const health = () => ({ commit, copy: copies.newest() });
 const chat = { folder: data, assistant };
 const photos = join(data, 'photos');
@@ -32,10 +36,12 @@ const server = siteServer({ web, store, hosts, owners, health, chat, photos, wea
 server.listen(port, '127.0.0.1', () => {
   console.log(`gradina: http://127.0.0.1:${port}`);
   copies.start();
+  reminder.start();
 });
 
 server.on('close', () => {
   copies.stop();
+  reminder.stop();
   // Only now, because the answers that are still on their way need it.
   store.close();
 });
