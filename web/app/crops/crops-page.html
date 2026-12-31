@@ -58,7 +58,37 @@
           </h2>
           <div class="lines">
             <p class="amount">{{ row.amount }}</p>
-            @if (row.wish) {
+            @if (row.field; as field) {
+              <div class="wish" tabindex="-1">
+                <label [attr.for]="'wish-' + row.id"
+                  >Искаме<span class="visually-hidden"> от {{ row.name }}, кг</span></label
+                >
+                <!-- As wide as the longest wish, „9999,99“. -->
+                <input
+                  #field
+                  size="8"
+                  type="text"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  [id]="'wish-' + row.id"
+                  [attr.aria-invalid]="field.isWrong || null"
+                  [attr.aria-describedby]="'words-' + row.id"
+                  (input)="write(row.id, $event)"
+                  (keydown.enter)="save(row.id)"
+                  (blur)="save(row.id)"
+                />
+                <span>кг{{ row.comparison && ', ' + row.comparison }}</span>
+                @if (field.canUndo) {
+                  <button type="button" class="link" (click)="undo(row.id, $event)">Върни</button>
+                }
+              </div>
+              <!-- Always there, so that a screen reader tells what comes into it. -->
+              <div class="words" aria-live="polite" [id]="'words-' + row.id">
+                @if (field.words) {
+                  <p>{{ field.words }}</p>
+                }
+              </div>
+            } @else if (row.wish) {
               <p>{{ row.wish }}</p>
             }
             @if (row.week) {

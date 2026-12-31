@@ -1,21 +1,24 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { Garden } from '../shared/garden.ts';
 
 const garden = JSON.parse(
   readFileSync(new URL('../samples/garden.json', import.meta.url), 'utf8'),
 ) as Garden;
 
-const serve = async (page: Page, body: Garden): Promise<void> => {
+const serve = async (page: Page, body: Garden, owner = false): Promise<void> => {
   const answer = {
     garden: body,
     version: 1,
-    visitor: { name: 'Гост', owner: false },
+    visitor: { name: 'Гост', owner },
     ticks: [],
   };
   await page.route('**/api/garden', (route) => route.fulfill({ json: answer }));
   await page.route('**/api/events', (route) => route.fulfill({ status: 204 }));
 };
+
+const wishOf = (page: Page, crop: string): Locator =>
+  page.getByRole('textbox', { name: `Искаме от ${crop}, кг` });
 
 const sidewaysOf = (page: Page): Promise<number> =>
   page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -45,6 +48,105 @@ test('the way from the map keeps the day and the bed, and the keyboard opens a c
   await expect(page.getByRole('heading', { level: 3 })).toHaveCount(0);
   await expect(page).toHaveURL('/crops?day=2027-06-28&bed=crate-1');
 });
+
+test.describe('on the server', () => {
+  // No other test reads the wish of the onion there, and it is left as it was found.
+  const takeAway = async (request: APIRequestContext): Promise<void> => {
+    const answer = await request.put('/api/crops/onion/wish', { data: { kg: null } });
+    expect(answer.ok()).toBe(true);
+  };
+  test.beforeEach(({ request }) => takeAway(request));
+  test.afterEach(({ request }) => takeAway(request));
+
+  test('a wish that is written with the keyboard comes to an open page, and is taken back', async ({
+    context,
+  }) => {
+    const open = async (): Promise<Page> => {
+      const page = await context.newPage();
+      await page.goto('/crops?day=2027-06-28');
+      await expect(wishOf(page, 'Лук')).toHaveValue('');
+      return page;
+    };
+    const page = await open();
+    const other = await open();
+
+    await page.bringToFront();
+    await wishOf(page, 'Маруля').focus();
+    await page.keyboard.press('Shift+Tab');
+    // The name of the lettuce stands between the two fields.
+    await page.keyboard.press('Shift+Tab');
+    await expect(wishOf(page, 'Лук')).toBeFocused();
+    await page.keyboard.type('2.5');
+    await page.keyboard.press('Enter');
+    await expect(wishOf(page, 'Лук')).toHaveValue('2,5');
+    await expect(wishOf(other, 'Лук')).toHaveValue('2,5');
+
+    const undo = page.getByRole('button', { name: 'Върни' });
+    await expect(undo).toHaveCount(1);
+    await expect(other.getByRole('button', { name: 'Върни' })).toHaveCount(0);
+    await page.keyboard.press('Tab');
+    await expect(undo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(undo).toHaveCount(0);
+    await expect(wishOf(page, 'Лук')).toHaveValue('');
+    await expect(wishOf(other, 'Лук')).toHaveValue('');
+
+    // The keyboard goes on from the row.
+    await page.keyboard.press('Tab');
+    await expect(wishOf(page, 'Лук')).toBeFocused();
+  });
+});
+
+for (const width of [390, 360]) {
+  test(`at ${width} px a finger hits the field of a wish and „Върни“, and nothing scrolls sideways`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true });
+    const page = await context.newPage();
+    // How high the part is in which a finger hits it, through its middle.
+    const heightOf = (one: Locator): Promise<number> =>
+      one.evaluate((element) => {
+        element.scrollIntoView({ block: 'center' });
+        const { left, top, width, height } = element.getBoundingClientRect();
+        const middle = top + height / 2;
+        const isHit = (y: number): boolean =>
+          document.elementFromPoint(left + width / 2, y) === element;
+        let [up, down] = [0, 0];
+        while (isHit(middle - up - 0.5)) up += 0.5;
+        while (isHit(middle + down + 0.5)) down += 0.5;
+        return up + down;
+      });
+
+    for (const [body, name] of [
+      [garden, 'Домат'],
+      [wide, longName],
+    ] as const) {
+      await serve(page, body, true);
+      let number = 1;
+      await page.route('**/api/crops/tomato/wish', (route) =>
+        route.fulfill({ json: { number: ++number } }),
+      );
+      await page.goto('/crops?day=2027-06-28');
+      const field = wishOf(page, name);
+      await field.fill('9999,99');
+      await field.press('Enter');
+      const undo = page.getByRole('button', { name: 'Върни' });
+      await expect(undo).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      expect(await heightOf(field)).toBeGreaterThanOrEqual(43.5);
+      expect(await heightOf(undo)).toBeGreaterThanOrEqual(43.5);
+      // The whole number is seen.
+      expect(await field.evaluate((one) => one.scrollWidth - one.clientWidth)).toBe(0);
+      expect(await sidewaysOf(page)).toBe(0);
+
+      await field.fill('много');
+      await field.press('Enter');
+      await expect(page.getByText('Напиши килограми, например 2,5,')).toBeVisible();
+      expect(await sidewaysOf(page)).toBe(0);
+    }
+    await context.close();
+  });
+}
 
 // Names as long as the schema allows, without a place to break, and a second year to choose.
 const longName = 'Щ'.repeat(80);

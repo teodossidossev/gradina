@@ -151,6 +151,54 @@ describe('GardenData', () => {
     expect(lines.map(({ url }) => url)).toEqual(['/api/events']);
   });
 
+  it('tells the version of the garden that was read last', () => {
+    const data = TestBed.inject(GardenData);
+    expect(data.version()).toBe(0);
+    answer(garden);
+    expect(data.version()).toBe(1);
+    say('change');
+    http.expectOne('/api/garden').flush({ garden: later, version: 7 });
+    expect(data.version()).toBe(7);
+    say('change');
+    fail(500, 'internal');
+    expect(data.version()).toBe(7);
+    data.read();
+    fail(404, 'no_garden');
+    expect(data.version()).toBe(0);
+  });
+
+  it('knows an owner, and takes nobody for one without being told', () => {
+    const data = TestBed.inject(GardenData);
+    expect(data.isOwner()).toBe(false);
+    answer(garden);
+    expect(data.isOwner()).toBe(false);
+    const answerFor = (visitor?: { name: string; owner: boolean }): void => {
+      say('change');
+      http.expectOne('/api/garden').flush({ garden, version: 1, visitor });
+    };
+    answerFor({ name: 'Стопанин', owner: true });
+    expect(data.isOwner()).toBe(true);
+    answerFor();
+    expect(data.isOwner()).toBe(false);
+    answerFor({ name: 'Стопанин', owner: true });
+    say('change');
+    fail(404, 'no_garden');
+    expect(data.isOwner()).toBe(false);
+  });
+
+  it('tells of every reading, also of one that finds no garden, but not of a failed one', () => {
+    const data = TestBed.inject(GardenData);
+    const versions: number[] = [];
+    data.readings.subscribe(() => versions.push(data.version()));
+    answer(garden);
+    say('change');
+    fail(500, 'internal');
+    expect(versions).toEqual([1]);
+    data.read();
+    fail(404, 'no_garden');
+    expect(versions).toEqual([1, 0]);
+  });
+
   describe('the ticks', () => {
     const [shoots, feeding] = ['side-shoots:2027-06-28', 'feeding:2027-06-28'];
     const tickOf = (work: string, day = '2027-06-28', who = 'Гост'): Tick => ({ work, day, who });

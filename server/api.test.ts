@@ -119,6 +119,11 @@ const tick = (work: string, body: unknown, headers: OutgoingHttpHeaders = {}) =>
 const untick = (work: string, headers: OutgoingHttpHeaders = {}) =>
   ask('DELETE', pathOf(work), headers);
 
+const wish = (crop: string, body: unknown, headers: OutgoingHttpHeaders = {}) =>
+  ask('PUT', `/api/crops/${crop}/wish`, { ...JSON_BODY, ...headers }, JSON.stringify(body));
+
+const wishOf = (id: string) => store.read().garden?.crops.find((crop) => crop.id === id)?.wishKg;
+
 const ticks = async () => ((await ask('GET', '/api/garden')).body as { ticks: Tick[] }).ticks;
 
 // A tick of a later day than today is refused, so the days of a test need a today of their own. The
@@ -410,6 +415,175 @@ test('a tick without a day is of today where the server stands, and none is of a
   assert.deepEqual(refused, [400, 'bad_request']);
   assert.deepEqual(await ticks(), [today]);
   assert.equal((await tick('hail-net', { day: '2027-04-15' })).status, 200);
+});
+
+test('a wish of an owner is a change by the site, and an undo gives the old one back', async () => {
+  importSample();
+  const page = { ...OWNER, origin: `https://${TAILNET}` };
+  const { status, headers, body } = await wish('tomato', { kg: 45 }, page);
+  assert.equal(status, 200);
+  assert.equal(headers['cache-control'], 'no-store');
+  assert.deepEqual(body, {
+    number: 2,
+    at: (body as { at: string }).at,
+    who: { login: 'owner@example.com', name: 'Име' },
+    via: 'site',
+    summary: 'Домат: искаме 45 кг.',
+    undoes: null,
+    undone: null,
+  });
+  assert.equal(wishOf('tomato'), 45);
+  assert.equal((await undo(2, page)).status, 200);
+  assert.deepEqual(store.read().garden, SAMPLE);
+});
+
+test('a wish is taken away with null, and an undo gives it back', async () => {
+  importSample();
+  const { status, body } = await wish('tomato', { kg: null });
+  assert.equal(status, 200);
+  assert.equal((body as { summary: string }).summary, 'Домат: без желание.');
+  assert.equal(wishOf('tomato'), null);
+  assert.equal((await undo(2)).status, 200);
+  assert.equal(wishOf('tomato'), 60);
+});
+
+test('the summary of a wish has a decimal comma, at most two decimals and plain spaces', async () => {
+  importSample();
+  for (const [kg, words] of [
+    [2.5, '2,5'],
+    [2.555, '2,56'],
+    [0.01, '0,01'],
+    [10_000, '10 000'],
+  ] as const) {
+    const { body } = await wish('tomato', { kg });
+    assert.equal((body as { summary: string }).summary, `Домат: искаме ${words} кг.`);
+    assert.equal(wishOf('tomato'), kg);
+  }
+});
+
+test('a wish that the garden has already makes no change', async () => {
+  importSample();
+  // The pepper has no such field, which is the same as null.
+  for (const [crop, kg] of [
+    ['tomato', 60],
+    ['pepper', null],
+  ] as const) {
+    const { status, body } = await wish(crop, { kg });
+    assert.deepEqual([status, body], [204, ''], crop);
+  }
+  assert.equal(store.read().version, 1);
+});
+
+test('a wish that another process writes in the last moment makes no second change', async (t) => {
+  importSample();
+  const { read } = store;
+  t.mock.method(store, 'read', () => {
+    const before = read.call(store);
+    other.change([{ do: 'change', list: 'crops', id: 'tomato', fields: { wishKg: 45 } }], {
+      who: WHO,
+      via: 'mcp',
+      summary: 'Домат: искаме 45 кг.',
+    });
+    return before;
+  });
+  assert.equal((await wish('tomato', { kg: 45 })).status, 204);
+  assert.equal(other.read().version, 2);
+});
+
+test('a wish finds no garden when another process takes it away in the last moment', async (t) => {
+  importSample();
+  const { read } = store;
+  t.mock.method(store, 'read', () => {
+    const before = read.call(store);
+    other.undo(1, { who: WHO, via: 'mcp' });
+    return before;
+  });
+  assert.deepEqual(await statusAndError(wish('tomato', { kg: 45 })), [404, 'no_garden']);
+  assert.deepEqual(other.read(), { garden: null, version: 2, ticks: [] });
+});
+
+test('an undo tells how much is wanted of a crop after it, when it is asked for one', async () => {
+  importSample();
+  // Another owner writes 50 just before the 45 of this page, which knows only the 60.
+  await wish('tomato', { kg: 50 }, OWNER);
+  await wish('tomato', { kg: 45 });
+  const { status, body } = await undo(3, {}, '{"crop":"tomato"}');
+  assert.equal(status, 200);
+  assert.deepEqual(body, { ...store.changes(1)[0], wishKg: 50 });
+
+  await wish('pepper', { kg: 5 });
+  const none = (await undo(5, {}, '{"crop":"pepper"}')).body as { wishKg: unknown };
+  assert.equal(none.wishKg, null);
+});
+
+test('a wish for a crop that is not there is not found, and neither is one without a garden', async (t) => {
+  assert.deepEqual(await statusAndError(wish('tomato', { kg: 45 })), [404, 'no_garden']);
+  importSample();
+  for (const crop of ['none', '%', 'tomato%ff', 'tomato/more']) {
+    assert.deepEqual(await statusAndError(wish(crop, { kg: 45 })), [404, 'not_found'], crop);
+  }
+  for (const method of ['GET', 'POST', 'DELETE']) {
+    const answer = ask(method, '/api/crops/tomato/wish', JSON_BODY);
+    assert.deepEqual(await statusAndError(answer), [404, 'not_found'], method);
+  }
+  assert.equal(store.read().version, 1);
+
+  // Another process takes the crop away between the question for it and the change.
+  const { read } = store;
+  t.mock.method(store, 'read', () => {
+    const before = read.call(store);
+    const without = SAMPLE.crops.filter(({ id }) => id !== 'onion');
+    const varieties = SAMPLE.varieties.filter(({ crop }) => crop !== 'onion');
+    const sorts = new Set(varieties.map(({ id }) => id));
+    const plantings = SAMPLE.plantings.filter(({ variety }) => sorts.has(variety));
+    const garden = { ...SAMPLE, crops: without, varieties, plantings };
+    other.importGarden(garden, { who: WHO, replace: true });
+    return before;
+  });
+  assert.deepEqual(await statusAndError(wish('onion', { kg: 45 })), [404, 'not_found']);
+  assert.equal(other.read().version, 2);
+});
+
+test('a wish with a body of another form or outside the limits is refused', async () => {
+  importSample();
+  for (const body of [
+    '',
+    '{"kg":',
+    'null',
+    '[]',
+    '45',
+    '{}',
+    '{"kg":"45"}',
+    '{"kg":45,"crop":"onion"}',
+    '{"kg":0}',
+    '{"kg":-1}',
+    '{"kg":0.0099999}',
+    '{"kg":10000.0000001}',
+    '{"kg":10001}',
+    '{"kg":1e999}',
+  ]) {
+    const answer = ask('PUT', '/api/crops/tomato/wish', JSON_BODY, body);
+    assert.deepEqual(await statusAndError(answer), [400, 'bad_request'], body);
+  }
+  const large = wish('tomato', { kg: 'x'.repeat(2_000_000) });
+  assert.deepEqual(await statusAndError(large), [413, 'too_large']);
+  assert.equal(store.read().version, 1);
+});
+
+test('only an owner on the own page may write a wish', async () => {
+  importSample();
+  const page = { origin: `https://${TAILNET}` };
+  const refused: [string, OutgoingHttpHeaders][] = [
+    ['another login', { ...GUEST, ...page }],
+    ['a foreign origin', { ...OWNER, origin: 'https://evil.example' }],
+    ['a foreign origin on this computer', { origin: 'http://localhost:4000' }],
+    ['a form', { ...OWNER, ...page, 'content-type': 'text/plain' }],
+  ];
+  for (const [name, headers] of refused) {
+    const answer = await statusAndError(wish('tomato', { kg: 45 }, headers));
+    assert.deepEqual(answer, [403, 'forbidden'], name);
+  }
+  assert.equal(store.read().version, 1);
 });
 
 test('an unexpected failure goes to the log and not to the visitor', async (t) => {

@@ -34,7 +34,15 @@ export type GardenState = 'loading' | 'ready' | 'absent' | 'failed';
 // shows, and only the server can tell the two apart.
 const YOU = 'ти';
 
-const ANSWER_WITHIN_MS = 15_000;
+// A write without an answer after this long counts as failed.
+export const ANSWER_WITHIN_MS = 15_000;
+
+interface Answer {
+  garden: Garden;
+  version: number;
+  ticks?: Tick[];
+  visitor?: { owner: boolean };
+}
 
 // What a press asks for one work: its tick, or null for none.
 interface Wish {
@@ -48,9 +56,13 @@ export class GardenData {
   private readonly today = inject(TODAY);
   private readonly latest = signal<Garden | null>(null);
   private readonly present = signal<GardenState>('loading');
+  // The number of the last change that `latest` has.
+  private readonly latestVersion = signal(0);
+  private readonly visitorIsOwner = signal(false);
+  private readonly readingTaken = new Subject<void>();
   private reading?: Subscription;
-  // Whether nobody but a tick has asked for that reading.
-  private isOnlyAfterTick = false;
+  // Whether nobody but a write has asked for that reading.
+  private isOnlyAfterWrite = false;
 
   // The ticks as the server told them last. The last wish of a work stands over them until it is
   // answered, whatever is read in the meantime.
@@ -66,6 +78,10 @@ export class GardenData {
 
   readonly garden = this.latest.asReadonly();
   readonly state = this.present.asReadonly();
+  readonly version = this.latestVersion.asReadonly();
+  readonly isOwner = this.visitorIsOwner.asReadonly();
+  // Tells of every answer about the garden, once it is taken over, also when there is no garden.
+  readonly readings = this.readingTaken.asObservable();
   readonly ticks = computed<Tick[]>(() => withChanges(this.kept(), this.wishes()));
   // The works whose last press was not kept.
   readonly refused = computed<ReadonlySet<string>>(() => new Set(this.failures().keys()));
@@ -80,28 +96,40 @@ export class GardenData {
     this.ask(false);
   }
 
-  // A reading that only follows a tick fails without a word: the row says itself whether the tick was
+  // For what has just been written. A reading that is on its way may have been answered before that.
+  // When somebody else has asked for it, the new one stands for both.
+  readAfterWrite(): void {
+    this.ask(this.reading?.closed !== false || this.isOnlyAfterWrite);
+  }
+
+  // A reading that only follows a write fails without a word: the row says itself whether the write was
   // kept, and more words above the rows would push them away from under the finger.
-  private ask(onlyAfterTick: boolean): void {
-    this.isOnlyAfterTick = onlyAfterTick;
+  private ask(onlyAfterWrite: boolean): void {
+    this.isOnlyAfterWrite = onlyAfterWrite;
     // An older answer that comes late must not cover a newer one.
     this.reading?.unsubscribe();
     this.keptSinceAsked.clear();
     if (this.present() === 'failed' && this.latest() === null) {
       this.present.set('loading');
     }
-    this.reading = this.http.get<{ garden: Garden; ticks?: Tick[] }>('/api/garden').subscribe({
-      next: ({ garden, ticks = [] }) => {
+    this.reading = this.http.get<Answer>('/api/garden').subscribe({
+      next: ({ garden, version, ticks = [], visitor }) => {
         this.latest.set(garden);
+        this.latestVersion.set(version);
+        this.visitorIsOwner.set(visitor?.owner ?? false);
         this.present.set('ready');
         this.take(ticks);
+        this.readingTaken.next();
       },
       error: (error: unknown) => {
         if (isAbsent(error)) {
           this.latest.set(null);
+          this.latestVersion.set(0);
+          this.visitorIsOwner.set(false);
           this.take([]);
           this.present.set('absent');
-        } else if (!onlyAfterTick) {
+          this.readingTaken.next();
+        } else if (!onlyAfterWrite) {
           this.present.set('failed');
         }
       },
@@ -152,9 +180,7 @@ export class GardenData {
       set(this.failures, work, this.wishes().get(work) !== null);
     }
     remove(this.wishes, work);
-    // A reading that is on its way may have been answered before the tick was written. When somebody
-    // else has asked for it, the new one stands for both.
-    this.ask(this.reading?.closed !== false || this.isOnlyAfterTick);
+    this.readAfterWrite();
   }
 
   // Takes over what was read, and forgets the failures that are none: the server has what was wanted.
@@ -190,7 +216,7 @@ function withChanges(ticks: Tick[], changes: ReadonlyMap<string, Tick | null>): 
   ];
 }
 
-function set<Value>(
+export function set<Value>(
   map: WritableSignal<ReadonlyMap<string, Value>>,
   key: string,
   value: Value,
@@ -198,7 +224,7 @@ function set<Value>(
   map.update((entries) => new Map([...entries, [key, value]]));
 }
 
-function remove<Value>(map: WritableSignal<ReadonlyMap<string, Value>>, key: string): void {
+export function remove<Value>(map: WritableSignal<ReadonlyMap<string, Value>>, key: string): void {
   map.update((entries) => new Map([...entries].filter(([one]) => one !== key)));
 }
 
