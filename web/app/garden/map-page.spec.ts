@@ -289,6 +289,134 @@ describe('MapPage', () => {
     });
   });
 
+  describe('the line above the map', () => {
+    const sentence = (): string => textOf('.summary p');
+    const button = (): string => textOf('.summary button');
+    const [first] = garden.plantings;
+    // `count` beds with a planting each, from and to the days that each of them names.
+    const gardenWith = (
+      count: number,
+      plantings: { from: string; to: string; picked: string }[],
+    ): Garden => ({
+      ...garden,
+      beds: Array.from({ length: count }, (_, index) => ({
+        ...garden.beds[0]!,
+        id: `bed-${index}`,
+        name: `Леха ${index}`,
+      })),
+      plantings: plantings.map(({ from, to, picked }, index) => ({
+        ...first!,
+        id: `planting-${index}`,
+        bed: `bed-${index}`,
+        seedlings: null,
+        from,
+        to,
+        harvest: { from: picked, to },
+      })),
+    });
+
+    it('is the first thing in the card of the map and says how many beds are in use', async () => {
+      await open('/?day=2027-07-05');
+      expect(page.querySelector('.card.map')?.firstElementChild?.className).toBe('summary');
+      expect(sentence()).toBe('Растения има в 5 от 7 лехи, бере се от 5.');
+      await drag(150);
+      expect(sentence()).toBe('Растения има в 6 от 7 лехи, бере се от 1.');
+    });
+
+    it('says nothing of picking while nothing is picked', async () => {
+      await open('/?day=2027-03-12');
+      expect(sentence()).toBe('Растения има в 2 от 7 лехи.');
+    });
+
+    it('says that nothing grows in winter', async () => {
+      await open('/?day=2027-01-05');
+      expect(sentence()).toBe('В лехите няма растения.');
+    });
+
+    it('is not told anew by a screen reader on every day', async () => {
+      await open('/?day=2027-01-05');
+      expect(page.querySelector('.summary')?.closest('[role="status"], [aria-live]')).toBeNull();
+      expect(page.querySelector('.summary [role="status"], .summary [aria-live]')).toBeNull();
+    });
+
+    it('leads to the fullest day, writes it and gives the focus to the strip', async () => {
+      await open('/?day=2027-01-05');
+      expect(button()).toBe('Покажи най-пълния ден, 5 юли');
+      await press('Покажи най-пълния ден');
+      expect(day()).toBe('5 юли');
+      expect(button()).toBe('');
+      expect(document.activeElement).toBe(page.querySelector('input'));
+      expect(document.activeElement?.getAttribute('aria-valuetext')).toMatch(/^5\sюли$/);
+      await pass(300);
+      expect(writes()).toEqual(['replace: /?day=2027-07-05']);
+    });
+
+    it('names the year of a fullest day in another one', async () => {
+      await open('/?day=2026-12-31');
+      expect(button()).toBe('Покажи най-пълния ден, 5 юли 2027');
+    });
+
+    it('has the button only while fewer than half of the beds have a plant', async () => {
+      const later = { from: '2027-06-01', to: '2027-06-30', picked: '2027-06-20' };
+      const now = { from: '2027-03-01', to: '2027-06-30', picked: '2027-06-20' };
+      await open('/?day=2027-04-01', { garden: gardenWith(4, [now, later, later]) });
+      expect(sentence()).toBe('Растения има в 1 от 4 лехи.');
+      expect(button()).toBe('Покажи най-пълния ден, 20 юни');
+      line.dispatchEvent(new Event('change'));
+      await answer(gardenWith(4, [now, now, later]));
+      expect(sentence()).toBe('Растения има в 2 от 4 лехи.');
+      expect(button()).toBe('');
+      line.dispatchEvent(new Event('change'));
+      await answer(gardenWith(5, [now, now, later]));
+      expect(button()).toBe('Покажи най-пълния ден, 20 юни');
+    });
+
+    it('has no button when no day is fuller', async () => {
+      await open('/?day=2027-01-05', { garden: { ...garden, plantings: [] } });
+      expect(sentence()).toBe('В лехите няма растения.');
+      expect(button()).toBe('');
+    });
+
+    it('has no button for a garden without beds', async () => {
+      await open('/?day=2027-01-05', { garden: { ...garden, beds: [], plantings: [] } });
+      expect(sentence()).toBe('В лехите няма растения.');
+      expect(button()).toBe('');
+    });
+
+    it('loses the button on a fullest day with few plants, and the focus is on the strip', async () => {
+      const summer = { from: '2027-05-01', to: '2027-08-31', picked: '2027-07-10' };
+      await open('/?day=2027-01-05', { garden: gardenWith(8, [summer, summer]) });
+      await press('Покажи най-пълния ден');
+      expect(day()).toBe('10 юли');
+      expect(sentence()).toBe('Растения има в 2 от 8 лехи, бере се от 2.');
+      expect(button()).toBe('');
+      expect(document.activeElement).toBe(page.querySelector('input'));
+    });
+
+    it('gives the focus to the strip also when a still fuller day keeps the button', async () => {
+      const [now, next] = [
+        { from: '2027-05-01', to: '2027-08-31', picked: '2027-07-10' },
+        { from: '2028-05-01', to: '2028-08-31', picked: '2028-06-10' },
+      ];
+      await open('/?day=2027-01-05', { garden: gardenWith(8, [now, next, next]) });
+      await press('Покажи най-пълния ден, 10');
+      expect(button()).toBe('Покажи най-пълния ден, 10 юни 2028');
+      expect(document.activeElement).toBe(page.querySelector('input'));
+    });
+
+    it('has no button while the year plays', async () => {
+      await open('/?day=2027-01-05');
+      await press('Пусни годината');
+      expect(button()).toBe('');
+      await pass(45);
+      expect(day()).toBe('6 януари');
+      expect(sentence()).toBe('В лехите няма растения.');
+      expect(button()).toBe('');
+      await press('Спри');
+      expect(button()).toBe('Покажи най-пълния ден, 5 юли');
+    });
+  });
+
   describe('the list of years', () => {
     const [first] = garden.plantings;
     const twoYears = {

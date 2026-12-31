@@ -2,8 +2,10 @@ import { TestBed } from '@angular/core/testing';
 import type { Bed, Garden, Planting } from '../../../shared/garden.ts';
 import sample from '../../../samples/garden.json';
 import {
+  bedsWords,
   daysFromTo,
   dayWords,
+  fullestDayWords,
   layoutWords,
   MONTHS,
   NBSP,
@@ -11,6 +13,7 @@ import {
   SHORT_MONTHS,
   sizeWords,
   TODAY,
+  untilWords,
   weekdayOf,
   weightWords,
 } from './words';
@@ -52,6 +55,44 @@ describe('the words of a period', () => {
 
   it('tell a single day once', () => {
     expect(plain(daysFromTo('2027-06-25', '2027-06-25', '2027'))).toBe('25 юни');
+  });
+});
+
+describe('the words of the beds in use', () => {
+  const words = (standing: number, picked: number, total: number): string =>
+    plain(bedsWords(standing, picked, total));
+
+  it('tell how many beds have plants, and how many are picked when some are', () => {
+    expect(words(2, 0, 16)).toBe('Растения има в 2 от 16 лехи.');
+    expect(words(15, 13, 16)).toBe('Растения има в 15 от 16 лехи, бере се от 13.');
+    expect(words(1, 1, 1)).toBe('Растения има в 1 от 1 леха, бере се от 1.');
+  });
+
+  it('tell that nothing grows, also in a garden without beds', () => {
+    expect(words(0, 0, 16)).toBe('В лехите няма растения.');
+    expect(words(0, 0, 0)).toBe('В лехите няма растения.');
+  });
+
+  it('keep a number with what it counts on one line, and break between the other words', () => {
+    expect(bedsWords(15, 13, 16)).toBe(
+      `Растения има в 15 от${NBSP}16${NBSP}лехи, бере се от${NBSP}13.`,
+    );
+  });
+});
+
+describe('the words with a day in them', () => {
+  it('name the fullest day with its whole month, and its year when it is another one', () => {
+    expect(plain(fullestDayWords('2027-07-15', '2027'))).toBe('Покажи най-пълния ден, 15 юли');
+    expect(plain(fullestDayWords('2027-02-20', '2027'))).toBe('Покажи най-пълния ден, 20 февруари');
+    expect(fullestDayWords('2027-02-20', '2026')).toBe(
+      `Покажи най-пълния ден, 20${NBSP}февруари${NBSP}2027`,
+    );
+  });
+
+  it('name the day until which a bed is free with a short month, and its year likewise', () => {
+    expect(plain(untilWords('2027-03-02', '2027'))).toBe('до 2 март');
+    expect(untilWords('2027-02-20', '2027')).toBe(`до${NBSP}20${NBSP}фев`);
+    expect(plain(untilWords('2027-03-10', '2026'))).toBe('до 10 март 2027');
   });
 });
 

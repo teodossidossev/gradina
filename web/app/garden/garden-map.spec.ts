@@ -196,6 +196,135 @@ describe('GardenMap', () => {
     });
   });
 
+  describe('an empty bed', () => {
+    const labelOf = (one: Element): string =>
+      (one.getAttribute('aria-label') ?? '').replaceAll(/\s/g, ' ');
+    const numberOf = (one: Element | undefined, name: string): number =>
+      Number(one?.getAttribute(name));
+
+    it('that stays free says only that, in itself and as the name of its button', async () => {
+      const { texts, bed, map } = await open({ day: '2027-12-30' });
+      expect(texts('.empty-bed')).toEqual(['свободно', 'свободно', 'свободно']);
+      expect(labelOf(bed('Оранжерия запад'))).toBe('Оранжерия запад: свободно');
+      expect(labelOf(bed('Каса 1'))).toBe('Каса 1: свободно');
+      // One line alone stands right in the middle of its bed.
+      const first = map.querySelector('.empty-bed') ?? undefined;
+      expect([numberOf(first, 'x'), numberOf(first, 'y')]).toEqual([120, 330]);
+    });
+
+    it('that is planted later this year says until when it is free', async () => {
+      const { texts, bed } = await open({ day: '2027-01-05' });
+      expect(texts('.empty-bed')).toEqual([
+        'свободно',
+        'до 20 фев',
+        'свободно',
+        'до 20 апр',
+        'свободно',
+        'до 15 март',
+      ]);
+      expect(labelOf(bed('Оранжерия запад'))).toBe('Оранжерия запад: свободно до 20 фев');
+      // Below the crates and the round beds there is no room for the day, but their buttons say it.
+      expect(texts('.under')).toEqual(['свободно', 'свободно', 'свободно', 'свободно']);
+      expect(labelOf(bed('Каса 1'))).toBe('Каса 1: свободно до 10 март');
+      expect(labelOf(bed('Кръгла леха запад'))).toBe('Кръгла леха запад: свободно до 15 апр');
+    });
+
+    it('that is planted next year says the year too', async () => {
+      const { texts, bed } = await open({ day: '2026-12-31' });
+      expect(texts('.empty-bed')).toEqual([
+        'свободно',
+        'до 20 фев 2027',
+        'свободно',
+        'до 20 апр 2027',
+        'свободно',
+        'до 15 март 2027',
+      ]);
+      expect(labelOf(bed('Оранжерия запад'))).toBe('Оранжерия запад: свободно до 20 фев 2027');
+      expect(labelOf(bed('Каса 1'))).toBe('Каса 1: свободно до 10 март 2027');
+    });
+
+    it('says it only on the days without a plant', async () => {
+      const { texts, show } = await open({ day: '2027-02-19' });
+      expect(texts('.empty-bed')).toHaveLength(6);
+      await show({ day: '2027-02-20' });
+      expect(texts('.empty-bed')).toHaveLength(4);
+      await show({ day: '2027-06-28' });
+      expect(texts('.empty-bed')).toEqual([]);
+    });
+
+    describe('with two lines', () => {
+      const raised = garden.beds.find(({ id }) => id === 'greenhouse-west') as Bed;
+      // „до 20 фев“ is the longest line with 9 letters, 50.625 cm in names of 12.5 cm.
+      const linesIn = async (place: Partial<Bed>) => {
+        const { map } = await open({
+          day: '2027-01-05',
+          garden: { ...garden, structures: [], beds: [{ ...raised, ...place }] },
+        });
+        return [...map.querySelectorAll('.empty-bed')].map((line) => ({
+          x: numberOf(line, 'x'),
+          y: numberOf(line, 'y'),
+          size: numberOf(line, 'font-size'),
+          turn: line.getAttribute('transform'),
+        }));
+      };
+
+      it('has them one below the other around its middle when it is wide enough', async () => {
+        const [free, until] = await linesIn({ x: 200, y: 200, width: 50.63, length: 100 });
+        expect([free!.x, until!.x]).toEqual([225.315, 225.315]);
+        expect([free!.turn, until!.turn]).toEqual([null, null]);
+        expect(until!.y - free!.y).toBeGreaterThan(free!.size);
+        expect((until!.y + free!.y) / 2).toBeCloseTo(250);
+      });
+
+      it('has them along it, read from below, when they are wider than it', async () => {
+        const [free, until] = await linesIn({ x: 199.69, y: 200, width: 50.62, length: 100 });
+        expect([free!.y, until!.y]).toEqual([250, 250]);
+        expect(free!.turn).toBe(`rotate(-90 ${free!.x} 250)`);
+        expect(until!.turn).toBe(`rotate(-90 ${until!.x} 250)`);
+        // What was below is on the right after the turn.
+        expect(until!.x - free!.x).toBeGreaterThan(free!.size);
+        expect((until!.x + free!.x) / 2).toBeCloseTo(225);
+      });
+
+      it('has them across when it is no longer than it is wide', async () => {
+        const along = await linesIn({ x: 200, y: 200, width: 50, length: 50.01 });
+        expect(along.map(({ turn }) => turn)).not.toContain(null);
+        TestBed.resetTestingModule();
+        const lines = await linesIn({ x: 200, y: 200, width: 50, length: 50 });
+        expect(lines.map(({ turn }) => turn)).toEqual([null, null]);
+      });
+
+      it('keeps them apart and inside the area when it lies at the edge', async () => {
+        const [free, until] = await linesIn({ x: 0, y: 200, width: 10, length: 100 });
+        expect(free!.x).toBeGreaterThan(free!.size / 2);
+        expect(until!.x - free!.x).toBeGreaterThan(free!.size);
+      });
+    });
+
+    it('takes the place of a name that would stand below a crate beside it', async () => {
+      const [raised, crate] = ['greenhouse-west', 'crate-1'].map((id) =>
+        garden.beds.find((one) => one.id === id),
+      ) as [Bed, Bed];
+      const beds = [
+        { ...crate, x: 300, y: 200, width: 40, length: 40 },
+        // Its words reach over its edges, to where the name of the crate would be.
+        { ...raised, x: 345, y: 240, width: 20, length: 20 },
+      ];
+      const { map } = await open({
+        day: '2027-01-05',
+        garden: { ...garden, structures: [], beds, plantings: [] },
+      });
+      const [words, name] = ['.empty-bed', '.under'].map((one) => map.querySelector(one)!);
+      // Every letter is 0.45 of its size wide here, and both texts have 8 of them.
+      const long = 8 * LETTER * numberOf(words, 'font-size');
+      const right = numberOf(name, 'x') + (8 * LETTER * numberOf(name, 'font-size')) / 2;
+      const isBeside = right <= numberOf(words, 'x') - long / 2;
+      const isAway =
+        Math.abs(numberOf(words, 'y') - numberOf(name, 'y')) >= numberOf(words, 'font-size');
+      expect(isBeside || isAway).toBe(true);
+    });
+  });
+
   it('writes the crops under a crate and a round bed, and that it is free', async () => {
     const { texts } = await open();
     expect(texts('.under')).toEqual(['Мащерка, Домат', 'Фасул', 'свободно', 'свободно']);

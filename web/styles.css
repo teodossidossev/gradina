@@ -103,8 +103,11 @@
   --strip-thumb-width: 20px;
   --strip-thumb-height: 60px;
 
-  /* The map, and how much of the legend below it is always in view. */
+  /* The map, how much of the legend below it is always in view, what the line above the map takes
+     from its height, with the space below the line, and what it always leaves. */
   --map-padding: var(--space-2);
+  --summary-reserve: calc(var(--control-height) + var(--space-2));
+  --map-least: 160px;
   --legend-in-view: 80px;
   --swatch-width: 18px;
   --swatch-height: 10px;
@@ -184,6 +187,8 @@
     --day-width: 6.75em;
     --strip-columns: 32px;
     --map-padding: var(--space-1);
+    --summary-reserve: 0px;
+    --map-least: 0px;
   }
 }
 

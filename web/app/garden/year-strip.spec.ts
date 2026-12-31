@@ -70,6 +70,12 @@ describe('YearStrip', () => {
     expect(input.valueAsNumber).toBe(178);
   });
 
+  it('takes the focus for the keyboard', async () => {
+    const { fixture, input } = await open();
+    fixture.componentInstance.focus();
+    expect(document.activeElement).toBe(input);
+  });
+
   it('chooses the day to which it is moved, one step a day', async () => {
     const { fixture, input } = await open();
     const chosen: string[] = [];

@@ -1,7 +1,7 @@
-import { Component, computed, input, output } from '@angular/core';
+import { Component, computed, ElementRef, inject, input, output } from '@angular/core';
 import { addDays, daysBetween, type Day } from '../../../shared/day.ts';
 import type { Bed, Garden } from '../../../shared/garden.ts';
-import { standingOn, stageOn } from '../../../shared/season.ts';
+import { bedsOn } from '../../../shared/season.ts';
 import { dayWords, monthOf, MONTHS, SHORT_MONTHS } from './words';
 
 const WEEK = 7;
@@ -33,6 +33,8 @@ export class YearStrip {
   readonly day = input.required<Day>();
   readonly today = input.required<Day>();
   readonly dayChange = output<Day>();
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   protected readonly gap = GAP;
 
@@ -78,20 +80,14 @@ export class YearStrip {
       const x = week * WEEK;
       const width = Math.min(WEEK, this.days() - x);
       const day = addDays(this.firstDay(), x + Math.min(MIDDLE_OF_WEEK, width - 1));
-      const used = garden.beds
-        .map((bed) => ({ bed, plantings: standingOn(garden, bed.id, day) }))
-        .filter(({ plantings }) => plantings.length > 0);
-      const picked = used.filter(({ plantings }) =>
-        plantings.some((planting) => stageOn(planting, day) === 'harvest'),
-      );
-      return {
-        x,
-        width,
-        standing: share(used.map(({ bed }) => bed)),
-        picked: share(picked.map(({ bed }) => bed)),
-      };
+      const { standing, picked } = bedsOn(garden, day);
+      return { x, width, standing: share(standing), picked: share(picked) };
     });
   });
+
+  focus(): void {
+    this.host.nativeElement.querySelector<HTMLInputElement>('input[type="range"]')?.focus();
+  }
 
   protected choose(event: Event): void {
     const { valueAsNumber } = event.target as HTMLInputElement;
