@@ -8,6 +8,8 @@ const questionOf = (number: number, question: string, answer: string | null): Ch
   state: answer === null ? 'waiting' : 'answered',
   answer,
   newConversation: false,
+  changes: [],
+  reason: null,
 });
 
 // Stands in for the server and its assistant. A question waits until the test answers it.
@@ -93,6 +95,34 @@ test('a question that is asked with its button is in view and has the focus', as
   await expect(again).toBeInViewport({ ratio: 1 });
 });
 
+test('an owner takes back one of two changes on a phone, and the other one keeps its button', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const summary = 'Доматите в оранжерията отиват в източната кръгла леха, а босилекът до тях.';
+  const [moved, wish] = [
+    { number: 12, summary, undone: false },
+    { number: 13, summary: 'Домат: искаме 50 кг.', undone: false },
+  ];
+  await serve(page, [
+    { ...questionOf(1, 'Премести доматите.', 'Готово.'), changes: [moved, wish] },
+  ]);
+  await page.route('**/api/changes/12/undo', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    moved.undone = true;
+    await route.fulfill({ json: { number: 14 } });
+  });
+  await page.goto('/chat');
+
+  const rows = page.getByRole('list', { name: 'Промени в градината' }).getByRole('listitem');
+  await expect(rows).toHaveText([/Върни\s*$/, /Върни\s*$/]);
+  await page.getByRole('button', { name: `Върни: ${summary}` }).click();
+  await expect(rows).toHaveText([/Върнато\s*$/, /Върни\s*$/]);
+  await expect(rows.nth(0).getByRole('button')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: `Върни: ${wish.summary}` })).toBeEnabled();
+  expect(await sidewaysOf(page)).toBe(0);
+});
+
 const WIDE = `| ${Array.from({ length: 8 }, (_, column) => `Колона ${column + 1}`).join(' | ')} |
 |${'-|'.repeat(8)}
 | ${Array.from({ length: 8 }, () => 'Краставица').join(' | ')} |
@@ -106,7 +136,14 @@ for (const width of [1440, 390, 360]) {
     const hasTouch = width < 700;
     const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch });
     const page = await context.newPage();
-    const failed: ChatQuestion = { ...questionOf(3, 'щ'.repeat(300), null), state: 'interrupted' };
+    const failed: ChatQuestion = {
+      ...questionOf(3, 'щ'.repeat(300), null),
+      state: 'interrupted',
+      changes: [
+        { number: 12, summary: 'щ'.repeat(200), undone: false },
+        { number: 13, summary: 'щ'.repeat(200), undone: true },
+      ],
+    };
     await serve(page, [
       questionOf(1, `https://example.com/${'adres-'.repeat(40)}`, WIDE),
       { ...questionOf(2, 'Да', `## ${'Щ'.repeat(80)}\n\n${WIDE}`), newConversation: true },

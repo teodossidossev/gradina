@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import type { FailureReason } from '../shared/chat.ts';
 import type { Day } from '../shared/day.ts';
 import { gardenSchema, type Garden } from '../shared/garden.ts';
 import { checkGarden, LISTS, type Finding, type List } from '../shared/rules.ts';
@@ -17,6 +18,8 @@ export interface Who {
 export interface Actor {
   who: Who;
   via: 'mcp' | 'site';
+  // The number of the question of the chat with which the change is kept.
+  question?: number;
 }
 
 export interface Change {
@@ -74,12 +77,17 @@ export interface KeptQuestion {
   isNew: boolean;
   answer: string | null;
   failed: boolean;
+  // Why it has failed. Null also for a failure from before the reasons were kept.
+  reason: FailureReason | null;
+  // The numbers of the changes that were made for it, in their order.
+  changes: number[];
 }
 
 export type NewQuestion = Pick<KeptQuestion, 'question' | 'assistant'>;
-// What becomes known of a question after it was kept.
+// What becomes known of a question after it was kept. Its changes are not among this: they are written
+// with the change itself.
 export type QuestionChange = Partial<
-  Pick<KeptQuestion, 'conversation' | 'isNew' | 'answer' | 'failed'>
+  Pick<KeptQuestion, 'conversation' | 'isNew' | 'answer' | 'failed' | 'reason'>
 >;
 
 export interface Store {
@@ -96,6 +104,8 @@ export interface Store {
   undo(number: number, by: Actor): ChangeResult;
   // The newest first.
   changes(limit: number): Change[];
+  // The changes with these numbers, in the order of the numbers.
+  changesNumbered(numbers: number[]): Pick<Change, 'number' | 'summary' | 'undone'>[];
   importGarden(garden: Garden, options: { who: Who; replace: boolean }): ChangeResult;
   // Says that a work of the garden is done, in the place of what was said of it before. The tick
   // never tells the login, also when `who` has no other name.
@@ -360,10 +370,10 @@ class SqliteStore implements Store {
   }
 
   change(ops: Operation[], by: Actor & { summary: string }): ChangeResult {
-    return this.#write(() => this.#changed(ops, by));
+    return this.#write(() => this.#changed(ops, by), by.question);
   }
 
-  changeFrom(plan: Plan, { who, via }: Actor): ChangeResult {
+  changeFrom(plan: Plan, { who, via, question }: Actor): ChangeResult {
     return this.#write(() => {
       const garden = gardenOf(this.#things());
       if (garden === null) {
@@ -371,7 +381,7 @@ class SqliteStore implements Store {
       }
       const { ops, summary } = plan({ garden, ticks: this.#ticksOf(garden) });
       return this.#changed(ops, { who, via, summary });
-    });
+    }, question);
   }
 
   try(ops: Operation[]): TrialResult {
@@ -382,7 +392,7 @@ class SqliteStore implements Store {
     return { touched, remarks };
   }
 
-  undo(number: number, { who, via }: Actor): ChangeResult {
+  undo(number: number, { who, via, question }: Actor): ChangeResult {
     return this.#write(() => {
       const target = this.#database
         .prepare('SELECT * FROM changes WHERE number = ?')
@@ -412,7 +422,7 @@ class SqliteStore implements Store {
       const saved = this.#save(before, after, { who, via, summary, whole, undoes: number });
       this.#markUndone(saved.change);
       return { ...saved, remarks };
-    });
+    }, question);
   }
 
   changes(limit: number): Change[] {
@@ -428,6 +438,16 @@ class SqliteStore implements Store {
       undoes,
       undone,
     }));
+  }
+
+  changesNumbered(numbers: number[]): Pick<Change, 'number' | 'summary' | 'undone'>[] {
+    const rows = this.#database
+      .prepare(
+        `SELECT number, summary, undone FROM json_each(?) AS wanted
+         JOIN changes ON number = wanted.value ORDER BY wanted.key`,
+      )
+      .all(JSON.stringify(numbers)) as unknown as ChangeRow[];
+    return rows.map(({ number, summary, undone }) => ({ number, summary, undone }));
   }
 
   importGarden(garden: Garden, { who, replace }: { who: Who; replace: boolean }): ChangeResult {
@@ -501,6 +521,8 @@ class SqliteStore implements Store {
       isNew: false,
       answer: null,
       failed: false,
+      reason: null,
+      changes: [],
     };
     // SQLite gives the number, which is one more than the highest.
     const { lastInsertRowid } = this.#database
@@ -510,16 +532,7 @@ class SqliteStore implements Store {
   }
 
   changeQuestion(number: number, fields: QuestionChange): void {
-    transaction(this.#database, 'IMMEDIATE', () => {
-      const row = this.#database
-        .prepare('SELECT json FROM questions WHERE number = ?')
-        .get(number) as Pick<QuestionRow, 'json'> | undefined;
-      if (row === undefined) {
-        throw new Error(`There is no question ${number}.`);
-      }
-      const json = JSON.stringify({ ...(JSON.parse(row.json) as object), ...fields });
-      this.#database.prepare('UPDATE questions SET json = ? WHERE number = ?').run(json, number);
-    });
+    transaction(this.#database, 'IMMEDIATE', () => this.#putInQuestion(number, () => fields));
   }
 
   firstAnswered(): number | null {
@@ -543,11 +556,37 @@ class SqliteStore implements Store {
     this.#database.close();
   }
 
-  // Takes the lock before the first read, so that no other process writes between the two.
-  #write(work: () => ChangeResult): ChangeResult {
-    const result = transaction(this.#database, 'IMMEDIATE', work);
+  // Takes the lock before the first read, so that no other process writes between the two. The number
+  // of the change goes to its question in the same transaction.
+  #write(work: () => ChangeResult, question?: number): ChangeResult {
+    const result = transaction(this.#database, 'IMMEDIATE', () => {
+      const done = work();
+      if (question !== undefined) {
+        this.#putInQuestion(question, ({ changes }) => ({
+          changes: [...changes, done.change.number],
+        }));
+      }
+      return done;
+    });
     this.#tell(result.change.number);
     return result;
+  }
+
+  // Only inside a transaction that has the lock. The fields that `fieldsFrom` does not give stay.
+  #putInQuestion(
+    number: number,
+    fieldsFrom: (kept: KeptQuestion) => Partial<Omit<KeptQuestion, 'number'>>,
+  ): void {
+    const row = this.#database
+      .prepare('SELECT number, json FROM questions WHERE number = ?')
+      .get(number) as QuestionRow | undefined;
+    if (row === undefined) {
+      throw new Error(`There is no question ${number}.`);
+    }
+    const fields = { ...(JSON.parse(row.json) as object), ...fieldsFrom(questionOf(row)) };
+    this.#database
+      .prepare('UPDATE questions SET json = ? WHERE number = ?')
+      .run(JSON.stringify(fields), number);
   }
 
   #tell(number: number): void {
@@ -765,8 +804,11 @@ function thingOf({ list, id, place, json }: ThingRow): Thing {
   return { list, id, place, value: JSON.parse(json) as object };
 }
 
+// What a question of an older release does not have.
+const ADDED_LATER: Pick<KeptQuestion, 'reason' | 'changes'> = { reason: null, changes: [] };
+
 function questionOf({ number, json }: QuestionRow): KeptQuestion {
-  return { ...(JSON.parse(json) as Omit<KeptQuestion, 'number'>), number };
+  return { ...ADDED_LATER, ...(JSON.parse(json) as Omit<KeptQuestion, 'number'>), number };
 }
 
 function columnsOf(thing: Thing | undefined): [number | null, string | null] {

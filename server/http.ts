@@ -49,7 +49,10 @@ const HASHED = /-[A-Z0-9]{8}\.[a-z0-9]+$/;
 
 export function siteServer(options: SiteOptions): Server {
   const api = gardenApi(options);
-  const mcp = gardenMcp(options);
+  const mcp = gardenMcp({
+    store: options.store,
+    waitingQuestion: () => api.waitingQuestion(),
+  });
   // Without a `Host` Node would answer by itself, before the headers and the check of the host.
   const server = createServer({ requireHostHeader: false }, (request, response) => {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) {

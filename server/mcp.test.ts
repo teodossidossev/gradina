@@ -50,8 +50,8 @@ afterEach(async () => {
 const clientOf = (mode: 'legacy' | 'auto') =>
   new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } });
 
-const connect = (one: Client) =>
-  one.connect(new StreamableHTTPClientTransport(new URL(`${address}/mcp`)));
+const connect = (one: Client, query = '') =>
+  one.connect(new StreamableHTTPClientTransport(new URL(`${address}/mcp${query}`)));
 
 // What a tool answers, which has to be the same as text and as structured content.
 async function answered(name: string, args: Record<string, unknown>) {
@@ -630,6 +630,29 @@ test('a planting moves to another bed under the name of the owner, and an undo b
     [3, 2],
   );
 });
+
+for (const [words, query, fields] of [
+  ['without a number', '', {}],
+  ['with the number of an answered question', '?chat=1', { answer: 'Готово.' }],
+  // The file has no more of it than of one that waits.
+  ['with the number of an interrupted question', '?chat=1', {}],
+] as const) {
+  test(`a change and an undo over an address ${words} are made and stand under no question`, async () => {
+    const { number } = store.addQuestion({ question: 'Премести мащерката.', assistant: 'codex' });
+    store.changeQuestion(number, fields);
+    await client.close();
+    client = clientOf('legacy');
+    await connect(client, query);
+    await ask('change_garden', { summary: 'Мести се.', operations: [THYME_TO_ROUND_EAST] });
+    assert.equal(await bedOfThyme(), 'round-east');
+    await ask('undo_change', { number: 2 });
+    assert.equal(await bedOfThyme(), 'round-west');
+    assert.deepEqual(
+      store.questions(50).map(({ changes }) => changes),
+      [[]],
+    );
+  });
+}
 
 test('a change through Tailscale carries the login of the owner', async () => {
   const params = {

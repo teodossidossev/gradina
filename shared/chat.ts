@@ -1,6 +1,18 @@
 // `interrupted`: the server that asked is gone, so no answer will come.
 export type QuestionState = 'waiting' | 'answered' | 'failed' | 'interrupted';
 
+// `missing`: the program is not on the computer of the site. `login` and `limit`: what it has of either
+// has ended.
+export type FailureReason = 'missing' | 'login' | 'limit' | 'other';
+
+// A change of the garden that the assistant has made for a question.
+export interface ChatChange {
+  number: number;
+  summary: string;
+  // Whether another change has taken it back.
+  undone: boolean;
+}
+
 export interface ChatQuestion {
   // Grows with every question.
   number: number;
@@ -12,6 +24,10 @@ export interface ChatQuestion {
   answer: string | null;
   // Whether the assistant has begun a new conversation with it and does not know the answers before.
   newConversation: boolean;
+  // In the order in which they were made, also when there is no answer.
+  changes: ChatChange[];
+  // Why there is no answer, or null when it has not failed.
+  reason: FailureReason | null;
 }
 
 // What `GET /api/chat` answers.

@@ -33,6 +33,30 @@
           }
         </div>
       }
+      @if (exchange.changes.length > 0) {
+        <ul class="changes" aria-label="Промени в градината">
+          @for (change of exchange.changes; track change.number) {
+            <li class="with-button" tabindex="-1">
+              <span>{{ change.summary }}</span>
+              @if (change.undone) {
+                <span class="soft">Върнато</span>
+              } @else if (isOwner()) {
+                <button
+                  type="button"
+                  [attr.aria-label]="'Върни: ' + change.summary"
+                  [disabled]="isUndoing(change.number)"
+                  (click)="undo(change.number, $event)"
+                >
+                  Върни
+                </button>
+                @if (wordsOfUndo(change.number); as words) {
+                  <span class="refused" role="alert">{{ words }}</span>
+                }
+              }
+            </li>
+          }
+        </ul>
+      }
     </section>
   }
 

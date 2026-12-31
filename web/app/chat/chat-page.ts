@@ -12,15 +12,27 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
-import { checkQuestion, LONGEST_QUESTION, type QuestionState } from '../../../shared/chat.ts';
+import {
+  checkQuestion,
+  LONGEST_QUESTION,
+  type ChatQuestion,
+  type FailureReason,
+  type QuestionState,
+} from '../../../shared/chat.ts';
 import { GardenData } from '../garden/garden-data';
 import { partsOf } from '../notes/markdown';
 import { SiteNav } from '../site-nav';
 import { ChatData } from './chat-data';
 
-const WORDS: Record<Exclude<QuestionState, 'answered'>, string> = {
+const FAILURES: Record<FailureReason, string> = {
+  missing: 'Програмата Codex липсва на компютъра, на който върви сайтът.',
+  login:
+    'Входът на Codex е изтекъл. На компютъра, на който върви сайтът, отвори терминал и напиши codex login.',
+  limit: 'Лимитът на Codex свърши. Попитай пак, когато се поднови.',
+  other: 'Помощникът не успя да отговори.',
+};
+const WORDS: Record<Exclude<QuestionState, 'answered' | 'failed'>, string> = {
   waiting: 'Мисли…',
-  failed: 'Помощникът не успя да отговори.',
   interrupted: 'Сайтът се рестартира, преди да дойде отговорът.',
 };
 const ANSWER_HAS_COME = 'Отговорът дойде.';
@@ -61,14 +73,15 @@ export class ChatPage {
 
   protected readonly exchanges = computed(() => {
     const questions = this.data.questions() ?? [];
-    return questions.map(({ number, question, state, answer, newConversation }, index) => ({
-      number,
-      question,
-      newConversation,
-      words: state === 'answered' ? null : WORDS[state],
-      parts: answer === null ? [] : partsBelow(answer, this.address()),
+    return questions.map((one, index) => ({
+      number: one.number,
+      question: one.question,
+      newConversation: one.newConversation,
+      words: wordsFor(one),
+      parts: one.answer === null ? [] : partsBelow(one.answer, this.address()),
+      changes: one.changes,
       isRepeatable:
-        index === questions.length - 1 && (state === 'failed' || state === 'interrupted'),
+        index === questions.length - 1 && (one.state === 'failed' || one.state === 'interrupted'),
     }));
   });
 
@@ -93,8 +106,7 @@ export class ChatPage {
         ({ number, state }) => number === this.waited && state !== 'waiting',
       );
       if (ended !== undefined) {
-        const words = ended.state === 'answered' ? ANSWER_HAS_COME : WORDS[ended.state];
-        this.news.set([{ number: ended.number, words }]);
+        this.news.set([{ number: ended.number, words: wordsFor(ended) ?? ANSWER_HAS_COME }]);
       }
       this.waited = questions.find(({ state }) => state === 'waiting')?.number ?? null;
     });
@@ -150,9 +162,31 @@ export class ChatPage {
     });
   }
 
+  protected isUndoing(change: number): boolean {
+    return this.data.isUndoing(change);
+  }
+
+  protected wordsOfUndo(change: number): string | null {
+    return this.data.wordsOfUndo(change);
+  }
+
+  protected undo(change: number, event: Event): void {
+    // The button goes away, and the keyboard has to stay at its change.
+    (event.target as HTMLElement).closest('li')?.focus();
+    this.data.undo(change);
+  }
+
   protected readAgain(): void {
     this.data.read();
   }
+}
+
+// What stands in the place of an answer, or null when there is one.
+function wordsFor({ state, reason }: ChatQuestion): string | null {
+  if (state === 'answered') {
+    return null;
+  }
+  return state === 'failed' ? FAILURES[reason ?? 'other'] : WORDS[state];
 }
 
 const goToEnd = (): void =>

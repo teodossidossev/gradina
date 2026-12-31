@@ -871,6 +871,8 @@ test('a question is kept with its answer, also when the file is opened again', (
     isNew: false,
     answer: null,
     failed: false,
+    reason: null,
+    changes: [],
   });
   store.changeQuestion(1, { isNew: true });
   store.changeQuestion(1, { conversation: 'a' });
@@ -927,6 +929,89 @@ test('a change of a question leaves a field of a later release alone', () => {
   ) as { json: string };
   const { photo, failed } = JSON.parse(json) as { photo: string; failed: boolean };
   assert.deepEqual({ photo, failed }, { photo: 'a.jpg', failed: true });
+});
+
+const changesOf = (question: number): number[] | undefined =>
+  store.questions(50).find(({ number }) => number === question)?.changes;
+
+const AWAY: Operation = { do: 'remove', list: 'plantings', id: 'thyme' };
+
+test('a change and an undo for a question leave their numbers with it, in their order', () => {
+  importSample();
+  const { number: question } = ask('Премести мащерката.');
+  const { number: other } = ask('Нещо друго?');
+  store.change([TO_ROUND_EAST], { ...OWNER, summary: 'Мащерката се мести.', question });
+  change({ do: 'garden', fields: { name: 'Нова градина' } });
+  store.undo(2, { ...OWNER, question });
+  store.changeFrom(() => ({ ops: [AWAY], summary: 'Без мащерка.' }), { ...OWNER, question });
+  assert.deepEqual(changesOf(question), [2, 4, 5]);
+  assert.deepEqual(changesOf(other), []);
+});
+
+test('an answer that is kept after a change leaves its number with the question', () => {
+  importSample();
+  const { number: question } = ask('Премести мащерката.');
+  store.change([TO_ROUND_EAST], { ...OWNER, summary: 'Мащерката се мести.', question });
+  store.changeQuestion(question, { answer: 'Готово.' });
+  assert.deepEqual(changesOf(question), [2]);
+  store.close();
+  store = openStore(folder);
+  assert.deepEqual(changesOf(question), [2]);
+});
+
+test('a refused change and a refused undo leave no number with the question', () => {
+  importSample();
+  const { number: question } = ask('Премести мащерката.');
+  const by = { ...OWNER, summary: 'Промяна.', question };
+  const unknown: Operation = { ...TO_ROUND_EAST, id: 'no-such-planting' };
+  assert.equal(refusal(() => store.change([unknown], by)).code, 'invalid_operation');
+  assert.equal(refusal(() => store.undo(7, by)).code, 'not_found');
+  assert.deepEqual(changesOf(question), []);
+});
+
+test('a change whose number cannot be kept with its question is not written', () => {
+  importSample();
+  const { number: question } = ask('Премести мащерката.');
+  const before = everything();
+  inFile(join(folder, 'garden.sqlite'), (database) =>
+    database.exec(
+      "CREATE TRIGGER refused BEFORE UPDATE ON questions BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    ),
+  );
+  assert.throws(
+    () => store.change([TO_ROUND_EAST], { ...OWNER, summary: 'Промяна.', question }),
+    /refused/,
+  );
+  assert.deepEqual(everything(), before);
+  assert.deepEqual(changesOf(question), []);
+});
+
+test('a question of a release from before the changes has none and no reason, and takes a change', () => {
+  importSample();
+  const { number: question } = ask('Премести мащерката.');
+  inFile(join(folder, 'garden.sqlite'), (database) =>
+    database.exec("UPDATE questions SET json = json_remove(json, '$.changes', '$.reason')"),
+  );
+  const [old] = store.questions(1);
+  assert.deepEqual([old?.changes, old?.reason], [[], null]);
+  store.change([TO_ROUND_EAST], { ...OWNER, summary: 'Промяна.', question });
+  assert.deepEqual(changesOf(question), [2]);
+});
+
+test('changes are read by their numbers in the given order, also behind a hundred newer ones', () => {
+  importSample();
+  change(TO_ROUND_EAST);
+  store.undo(2, OWNER);
+  for (let count = 1; count <= 100; count++) {
+    change({ do: 'garden', fields: { name: `Градина ${count}` } });
+  }
+  assert.ok(store.changes(100).every(({ number }) => number > 3));
+  assert.deepEqual(store.changesNumbered([3, 103, 2]), [
+    { number: 3, summary: 'Върната е промяна 2.', undone: null },
+    { number: 103, summary: 'Промяна.', undone: null },
+    { number: 2, summary: 'Промяна.', undone: 3 },
+  ]);
+  assert.deepEqual(store.changesNumbered([]), []);
 });
 
 test('a missing folder is made for its owner alone, and one that exists stays as it is', () => {

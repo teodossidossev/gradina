@@ -1,5 +1,6 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { computed, DestroyRef, DOCUMENT, inject, Injectable, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { timeout, type Subscription } from 'rxjs';
 import { QUESTIONS_TOLD, type ChatQuestion, type Conversation } from '../../../shared/chat.ts';
 import { ANSWER_WITHIN_MS, GardenData } from '../garden/garden-data';
@@ -8,6 +9,8 @@ const READ_AGAIN_MS = 2000;
 
 // The answers after which it is sure that the question was not kept.
 const REFUSALS = ['forbidden', 'too_large', 'bad_request', 'closing', 'no_garden', 'busy'];
+
+const NOT_UNDONE = 'Не се върна. Опитай пак.';
 
 // `failed` says nothing about the conversation: one that was read before is still there.
 export type ChatState = 'loading' | 'ready' | 'failed';
@@ -38,6 +41,11 @@ export class ChatData {
   private readonly mayWait = signal(false);
   // The sending without an answer.
   private unsure: Sending | null = null;
+  // The undos from here by the number of their change: null while one waits for its answer, and then
+  // why it was in vain. Not with the questions, because every reading brings those anew.
+  private readonly undos = signal<ReadonlyMap<number, string | null>>(new Map());
+  // The version of the garden after which the conversation was read last.
+  private gardenVersion = this.garden.version();
   private reading?: Subscription;
   private nextReading?: ReturnType<typeof setTimeout>;
   private isLeft = false;
@@ -68,6 +76,14 @@ export class ChatData {
       document.removeEventListener('visibilitychange', readWhenVisible);
       this.stopReading();
     });
+    // A change from elsewhere may have taken back one of the changes that stand here.
+    this.garden.readings.pipe(takeUntilDestroyed()).subscribe(() => {
+      const version = this.garden.version();
+      if (version !== this.gardenVersion) {
+        this.gardenVersion = version;
+        this.read();
+      }
+    });
     this.read();
   }
 
@@ -86,6 +102,7 @@ export class ChatData {
           this.visitorIsOwner.set(owner);
           this.present.set('ready');
           this.mayWait.set(false);
+          this.forgetVainUndos(questions);
           this.becomeSure(questions);
           this.readLater();
         },
@@ -126,6 +143,68 @@ export class ChatData {
         },
         error: (error: unknown) => this.isLeft || this.fail(refusalOf(error), sending),
       });
+  }
+
+  isUndoing(change: number): boolean {
+    return this.undos().get(change) === null;
+  }
+
+  // Why the last undo of this change from here was in vain, or null.
+  wordsOfUndo(change: number): string | null {
+    return this.undos().get(change) ?? null;
+  }
+
+  undo(change: number): void {
+    if (this.isUndoing(change)) {
+      return;
+    }
+    this.undos.update((undos) => new Map([...undos, [change, null]]));
+    this.http
+      .post(`/api/changes/${change}/undo`, {})
+      .pipe(timeout(ANSWER_WITHIN_MS))
+      .subscribe({
+        next: () => {
+          this.markUndone(change);
+          this.endUndo(change, null);
+        },
+        error: (error: unknown) => this.endUndo(change, textOf(error) ?? NOT_UNDONE),
+      });
+  }
+
+  // At once, because the reading that follows takes a while and may fail.
+  private markUndone(number: number): void {
+    this.latest.update(
+      (questions) =>
+        questions?.map((question) => ({
+          ...question,
+          changes: question.changes.map((change) =>
+            change.number === number ? { ...change, undone: true } : change,
+          ),
+        })) ?? null,
+    );
+  }
+
+  private endUndo(change: number, vain: string | null): void {
+    this.undos.update((undos) => {
+      const others = [...undos].filter(([number]) => number !== change);
+      return new Map(vain === null ? others : [...others, [change, vain]]);
+    });
+    if (!this.isLeft) {
+      this.read();
+    }
+  }
+
+  // Of the changes that are taken back after all, by somebody else or by an undo whose answer was lost.
+  private forgetVainUndos(questions: ChatQuestion[]): void {
+    const undone = new Set(
+      questions
+        .flatMap(({ changes }) => changes.filter((one) => one.undone))
+        .map((one) => one.number),
+    );
+    this.undos.update(
+      (undos) =>
+        new Map([...undos].filter(([change, vain]) => vain === null || !undone.has(change))),
+    );
   }
 
   private keep(kept: ChatQuestion, { onKept }: Sending): void {
@@ -184,6 +263,13 @@ export class ChatData {
 
 function isQuestion(kept: Partial<ChatQuestion> | null): kept is ChatQuestion {
   return typeof kept?.number === 'number';
+}
+
+// Why the server refuses an undo, in its words for the page, or null when it has none.
+function textOf(error: unknown): string | null {
+  const answer: unknown = error instanceof HttpErrorResponse ? error.error : null;
+  const text = (answer as { text?: unknown } | null)?.text;
+  return typeof text === 'string' ? text : null;
 }
 
 // Null when the answer does not tell whether the question was kept, or when none has come.
