@@ -296,6 +296,14 @@ test('the program learns to keep the journal, with its treatments apart from the
   assert.match(guide, /read the journal of all years/);
 });
 
+test('the program learns to read the weather, to name the nights that decide and to say when there is no forecast', async () => {
+  await askToTheEnd('Мога ли тази седмица да изнеса доматите?');
+  const guide = guideIn(lastStart());
+  assert.match(guide, /depends on the weather of the next days, read it with read_weather/);
+  assert.match(guide, /name the nights that decide it/);
+  assert.match(guide, /say so when there is no forecast/);
+});
+
 test('the program learns the words of the page for an entry and its treatment', async () => {
   await askToTheEnd('Днес видях мана.');
   assert.match(guideIn(lastStart()), /entry of the journal „запис“ and its treatment „Лечение“/);

@@ -38,6 +38,7 @@ import {
   type Who,
 } from './store.ts';
 import { isOwnOrigin, type Visitor } from './visitor.ts';
+import type { ForecastDay } from './weather.ts';
 
 export interface GardenMcp {
   // Answers `/mcp`, for a visitor whose host is known already.
@@ -130,6 +131,8 @@ const journalInput = z.strictObject({
   crop: z.string().optional().describe('Only those that name the crop with this id.'),
   next,
 });
+
+const weatherInput = z.strictObject({});
 
 // The day has no meaning when a tick is taken away, so a wrong one must not stand in the way of that.
 const tickInput = z.preprocess(
@@ -225,6 +228,8 @@ export interface McpOptions {
   store: Store;
   // The number of the question of the chat that waits for its answer now, or null.
   waitingQuestion: () => number | null;
+  // Gives the forecast. Without it `read_weather` has no days.
+  weather?: () => Promise<ForecastDay[]>;
 }
 
 // What the library hands on from the request to its server.
@@ -235,7 +240,7 @@ interface Asker {
   question: number | null;
 }
 
-export function gardenMcp({ store, waitingQuestion }: McpOptions): GardenMcp {
+export function gardenMcp({ store, waitingQuestion, weather }: McpOptions): GardenMcp {
   const onerror = (error: Error): void => console.error(error);
   const answer = toNodeHandler(
     createMcpHandler(
@@ -246,7 +251,7 @@ export function gardenMcp({ store, waitingQuestion }: McpOptions): GardenMcp {
           const isWaiting = question !== null && question === waitingQuestion();
           return { who, via: 'mcp', ...(isWaiting && { question }) };
         };
-        return serverFor(store, actor);
+        return serverFor(store, actor, weather);
       },
       { onerror },
     ),
@@ -297,7 +302,7 @@ function questionIn(url = ''): number | null {
 }
 
 // One for each request, because there are no sessions.
-function serverFor(store: Store, actor: () => Actor): McpServer {
+function serverFor(store: Store, actor: () => Actor, weather: McpOptions['weather']): McpServer {
   const server = new McpServer(
     { name: 'gradina', version: '1.0.0' },
     // The tools never change, so no client keeps a line open that would hold up the end of the site.
@@ -390,6 +395,19 @@ function serverFor(store: Store, actor: () => Actor): McpServer {
   });
 
   addTool(server, {
+    name: 'read_weather',
+    description:
+      'The forecast for the coming days, and the day of today (today). Each of the days has its date (day, as 2027-04-15), its lowest and highest temperature (minC and maxC, in °C), rain and melted snow together (rainMm, in millimetres), what the sky does as a WMO weather code (code, 0 is clear and 61 is light rain) and the strongest gust of wind (gustKmh, in km/h). The coldest hour is usually about dawn, so the night after a day is minC of the next day. The forecast is for the open air of the nearest town, so not for a greenhouse. An empty list means that there is no forecast now.',
+    input: weatherInput,
+    annotations: READS,
+    work: async () => {
+      const days = (await weather?.()) ?? [];
+      // Only now, because midnight may have passed while the forecast was on its way.
+      return { today: today(), days };
+    },
+  });
+
+  addTool(server, {
     name: 'change_garden',
     description: `Changes the garden: adds, changes and removes things as one change with one number. Answers with the number, with how many things it touched (touched), and with the remarks that are new: what looks wrong but may be meant. At most ${MOST_SHOWN} remarks: remarks_left_out says how many more there are.`,
     input: changeInput,
@@ -438,7 +456,7 @@ interface GardenTool<Input extends z.ZodType> {
   description: string;
   input: Input;
   annotations: ToolAnnotations;
-  work: (args: z.output<Input>) => Answer;
+  work: (args: z.output<Input>) => Answer | Promise<Answer>;
   // Adds to a refusal of the store what helps to correct it.
   help?: (refused: StoreError) => Answer;
 }
@@ -451,7 +469,7 @@ function addTool<Input extends z.ZodType>(server: McpServer, tool: GardenTool<In
   const inputSchema: StandardSchemaWithJSON = {
     '~standard': { version: 1, vendor: 'gradina', jsonSchema, validate: (value) => ({ value }) },
   };
-  server.registerTool(name, { description, inputSchema, annotations }, (args) => {
+  server.registerTool(name, { description, inputSchema, annotations }, async (args) => {
     const parsed = input.safeParse(args);
     if (!parsed.success) {
       const errors = parsed.error.issues.map(({ path, message }) => ({
@@ -462,7 +480,7 @@ function addTool<Input extends z.ZodType>(server: McpServer, tool: GardenTool<In
     }
     try {
       try {
-        return resultOf(work(parsed.data));
+        return resultOf(await work(parsed.data));
       } catch (error) {
         if (!(error instanceof StoreError)) {
           throw error;

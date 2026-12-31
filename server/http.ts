@@ -52,6 +52,7 @@ export function siteServer(options: SiteOptions): Server {
   const mcp = gardenMcp({
     store: options.store,
     waitingQuestion: () => api.waitingQuestion(),
+    weather: options.weather,
   });
   // Without a `Host` Node would answer by itself, before the headers and the check of the host.
   const server = createServer({ requireHostHeader: false }, (request, response) => {
