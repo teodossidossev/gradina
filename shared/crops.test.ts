@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { cropsOfYear, surplusOf, weeksOf, yearsCounted, type CropOfYear } from './crops.ts';
-import type { Garden, Planting } from './garden.ts';
+import type { Garden, JournalEntry, Planting } from './garden.ts';
 
 const SAMPLE = JSON.parse(
   readFileSync(new URL('../samples/garden.json', import.meta.url), 'utf8'),
@@ -16,10 +16,12 @@ const cropIn = (garden: Garden, id: string, year: string): CropOfYear => {
   return found;
 };
 
-// The sample with these as its only plantings, all of the lettuce, and each with only what counts.
+// The sample with these as its only plantings, all of the lettuce, and each with only what counts. Its
+// journal is empty, because what is picked counts too.
 type Counted = Pick<Planting, 'from' | 'harvest'> & Partial<Planting>;
 const gardenOf = (...plantings: Counted[]): Garden => ({
   ...SAMPLE,
+  journal: [],
   plantings: plantings.map((planting, index) => ({
     ...LETTUCE!,
     id: `planting-${index}`,
@@ -35,6 +37,26 @@ const picked = (from: string, to: string): Counted => ({
   from: '2027-01-01',
   harvest: { from, to },
 });
+
+// The sample with these as its only entries, of the tomato when they name no other crop.
+type Entered = Pick<JournalEntry, 'day' | 'kg'> & Partial<JournalEntry>;
+const withJournal = (...entries: Entered[]): Garden => ({
+  ...SAMPLE,
+  journal: entries.map((entry, index) => ({
+    id: `entry-${index}`,
+    text: 'Набрах домати.',
+    bed: null,
+    crop: 'tomato',
+    variety: null,
+    treatment: '',
+    ...entry,
+  })),
+});
+const assertPicked = (garden: Garden, id: string, year: string, kg: number): void => {
+  const { pickedKg } = cropIn(garden, id, year);
+  // Decimals are not added exactly.
+  assert.ok(Math.abs(pickedKg - kg) < 0.000001, `${pickedKg} kg of ${id} in ${year}, not ${kg}`);
+};
 
 const sums = ({ roots, harvest, pickingDays }: CropOfYear): unknown[] => [
   roots,
@@ -162,6 +184,55 @@ test('the wish of a crop is null when its field says so and when it is not there
   assert.deepEqual(
     cropsOfYear(garden, '2027').map(({ wishKg }) => wishKg),
     [60, null, null],
+  );
+});
+
+test('what is picked of a crop counts in the year of its day, with a variety or without', () => {
+  const garden = withJournal(
+    { day: '2027-07-01', kg: 2.3, variety: 'tomato-dawn' },
+    { day: '2027-08-01', kg: 1.05 },
+    { day: '2028-01-10', kg: 4 },
+  );
+  assertPicked(garden, 'tomato', '2027', 3.35);
+  assertPicked(garden, 'tomato', '2028', 4);
+  assertPicked(garden, 'tomato', '2026', 0);
+  assertPicked(garden, 'pepper', '2027', 0);
+  assertPicked(SAMPLE, 'pepper', '2027', 1.2);
+});
+
+test('the last day of a year and the first of the next one each count in their own', () => {
+  const garden = withJournal({ day: '2027-12-31', kg: 1 }, { day: '2028-01-01', kg: 2 });
+  assertPicked(garden, 'tomato', '2027', 1);
+  assertPicked(garden, 'tomato', '2028', 2);
+});
+
+test('an entry without kilograms adds nothing, and no year', () => {
+  const garden = withJournal({ day: '2029-07-01', kg: null });
+  assertPicked(garden, 'tomato', '2029', 0);
+  assert.deepEqual(yearsCounted(garden), ['2027']);
+});
+
+test('an entry without a crop adds nothing, and no year', () => {
+  const garden = withJournal({ day: '2029-07-01', kg: 5, crop: null });
+  assert.deepEqual(
+    cropsOfYear(garden, '2029').map(({ pickedKg }) => pickedKg),
+    SAMPLE.crops.map(() => 0),
+  );
+  assert.deepEqual(yearsCounted(garden), ['2027']);
+});
+
+test('a year in which something is only picked is one of the years, once and in its place', () => {
+  assert.deepEqual(yearsCounted(withJournal({ day: '2028-01-10', kg: 4 })), ['2027', '2028']);
+  assert.deepEqual(
+    yearsCounted(
+      withJournal(
+        { day: '2028-01-10', kg: 4 },
+        { day: '2026-09-01', kg: 1 },
+        { day: '2028-02-10', kg: 1, crop: 'onion' },
+        { day: '2027-07-01', kg: 1 },
+      ),
+    ),
+    ['2026', '2027', '2028'],
   );
 });
 

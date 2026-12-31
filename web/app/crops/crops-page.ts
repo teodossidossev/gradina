@@ -17,6 +17,7 @@ import { GardenData, remove, set } from '../garden/garden-data';
 import {
   amountWords,
   NBSP,
+  pickedWords,
   seasonWords,
   weekWords,
   wishComparisonWords,
@@ -38,7 +39,7 @@ interface Draft {
   isWrong: boolean;
 }
 
-// Every crop with its roots of one year, what they give and how much of it is wanted.
+// Every crop with its roots of one year, what they give, what was picked and how much of it is wanted.
 @Component({
   selector: 'app-crops-page',
   imports: [SiteNav],
@@ -234,9 +235,13 @@ function rowsOf(garden: Garden, year: string, wishOf: (one: CropOfYear) => numbe
 }
 
 // Null for a line that the row does not have.
-function linesOf({ wishKg, plantings, roots, harvest, pickingDays }: CropOfYear, year: string) {
+function linesOf(
+  { wishKg, plantings, roots, harvest, pickingDays, pickedKg }: CropOfYear,
+  year: string,
+) {
   return {
     amount: plantings.length === 0 ? `нищо за${NBSP}${year}` : amountWords(roots, harvest),
+    picked: pickedKg === 0 ? null : pickedWords(pickedKg, harvest),
     wish: wishKg === null ? null : wishWords(wishKg, harvest),
     comparison: wishComparisonWords(wishKg, harvest),
     week:

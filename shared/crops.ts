@@ -27,12 +27,15 @@ export interface CropOfYear {
   harvest: Harvest | null;
   // The days on which at least one of them is picked, each day once.
   pickingDays: number;
+  // What the journal says was picked in the year, 0 when it says nothing.
+  pickedKg: number;
 }
 
 // Every crop of the garden, in its order there, also without a planting in the year.
 export function cropsOfYear(garden: Garden, year: string): CropOfYear[] {
   const cropOf = new Map(garden.varieties.map(({ id, crop }) => [id, crop]));
   const counted = garden.plantings.filter((planting) => yearOf(planting) === year).sort(byFirstDay);
+  const picked = pickedOf(garden).filter((one) => one.year === year);
   return garden.crops.map((crop) => {
     const plantings = counted.filter(({ variety }) => cropOf.get(variety) === crop.id);
     return {
@@ -43,13 +46,16 @@ export function cropsOfYear(garden: Garden, year: string): CropOfYear[] {
       roots: plantings.reduce((sum, { count }) => sum + count, 0),
       harvest: harvestOf(plantings),
       pickingDays: pickingDaysOf(plantings),
+      pickedKg: picked.reduce((sum, one) => (one.crop === crop.id ? sum + one.kg : sum), 0),
     };
   });
 }
 
-// The years in which at least one planting counts, the earliest first.
-export const yearsCounted = ({ plantings }: Garden): string[] =>
-  [...new Set(plantings.map(yearOf))].sort();
+// The years in which at least one planting counts or something was picked of a crop, the earliest first.
+export const yearsCounted = (garden: Garden): string[] =>
+  [
+    ...new Set([...garden.plantings.map(yearOf), ...pickedOf(garden).map(({ year }) => year)]),
+  ].sort();
 
 export function harvestOf(plantings: Planting[]): Harvest | null {
   const known = plantings.flatMap(({ yieldKg }) => (yieldKg === null ? [] : [yieldKg]));
@@ -71,6 +77,13 @@ export const weeksOf = (days: number): number => Math.max(1, days / DAYS_OF_WEEK
 // A planting counts once: with everything in the year in which its picking begins, or its life in the
 // bed when nothing is picked.
 const yearOf = ({ from, harvest }: Planting): string => (harvest?.from ?? from).slice(0, 4);
+
+// The entries of the journal that count: those with kilograms and a crop, each in the year of its day,
+// also when its planting counts in another one.
+const pickedOf = ({ journal }: Garden): { crop: string; year: string; kg: number }[] =>
+  journal.flatMap(({ crop, day, kg }) =>
+    crop === null || kg === null ? [] : [{ crop, year: day.slice(0, 4), kg }],
+  );
 
 const byFirstDay = (one: { from: Day }, other: { from: Day }): number =>
   one.from < other.from ? -1 : one.from > other.from ? 1 : 0;
