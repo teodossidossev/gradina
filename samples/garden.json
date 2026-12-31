@@ -137,14 +137,16 @@
       "family": "Картофови",
       "shape": "fruit",
       "colour": "#d64532",
-      "wishKg": 60
+      "wishKg": 60,
+      "coverBelowC": 5
     },
     {
       "id": "pepper",
       "name": "Пипер",
       "family": "Картофови",
       "shape": "long",
-      "colour": "#e08a1e"
+      "colour": "#e08a1e",
+      "coverBelowC": 5
     },
     {
       "id": "lettuce",

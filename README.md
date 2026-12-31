@@ -241,7 +241,9 @@ ignores. This is a whole garden with one bed and one planting:
   the middle of any bed: `{ "kind": "ring", "radius": 45 }`.
 - `from` and `to` are the first and the last day in the bed. A planting that stays has `null` for
   `to`.
-- Every field has to be there, `null` or `""` where there is nothing to say.
+- `coverBelowC` of a crop says below how many degrees Celsius at night its plants have to be covered,
+  from -20 to 20. It may be `null` or left out, which means that the cold does not matter to the crop.
+- Every field of the garden above has to be there, `null` or `""` where there is nothing to say.
 
 [samples/garden.json](samples/garden.json) is a bigger garden, and
 [shared/garden.ts](shared/garden.ts) has every field with its limits.

@@ -58,6 +58,14 @@ test('a garden with a value outside its limits is refused at that value', () => 
     ['crops.0.wishKg', NaN],
     ['crops.0.wishKg', Infinity],
     ['crops.0.wishKg', '60'],
+    ['crops.0.coverBelowC', -20.1],
+    ['crops.0.coverBelowC', -20.0000001],
+    ['crops.0.coverBelowC', 20.0000001],
+    ['crops.0.coverBelowC', 20.1],
+    ['crops.0.coverBelowC', NaN],
+    ['crops.0.coverBelowC', Infinity],
+    ['crops.0.coverBelowC', -Infinity],
+    ['crops.0.coverBelowC', '5'],
     ['varieties.0.link', 'http://example.com'],
     ['plantings.0.count', 1.5],
     ['plantings.0.to', '2027-02-29'],
@@ -146,6 +154,30 @@ test('a crop without a wish may say so with null or leave the field out, and sta
     return copy;
   });
   for (const given of [without, without.map((crop) => ({ ...crop, wishKg: null }))]) {
+    const garden = gardenSchema.parse({ ...rest, crops: given });
+    assert.deepEqual(garden.crops, given);
+    assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+  }
+});
+
+test('a crop is covered below any number of degrees from -20 to 20', () => {
+  for (const coverBelowC of [-20, -19.9999999, 0, 4.5, 19.9999999, 20]) {
+    const { crops, ...rest } = JSON.parse(SAMPLE) as Garden;
+    const given = crops.map((crop) => ({ ...crop, coverBelowC }));
+    const garden = gardenSchema.parse({ ...rest, crops: given });
+    assert.deepEqual(garden.crops, given);
+    assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+  }
+});
+
+test('a crop that the cold does not matter to says so with null or leaves the field out, and stays as it is', () => {
+  const { crops, ...rest } = JSON.parse(SAMPLE) as Garden;
+  const without = crops.map((crop) => {
+    const copy = { ...crop };
+    delete copy.coverBelowC;
+    return copy;
+  });
+  for (const given of [without, without.map((crop) => ({ ...crop, coverBelowC: null }))]) {
     const garden = gardenSchema.parse({ ...rest, crops: given });
     assert.deepEqual(garden.crops, given);
     assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });

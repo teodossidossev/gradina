@@ -103,6 +103,16 @@ const crop = z
       .describe(
         'How many kilograms of the crop the family wants from a season, over all of its varieties. It holds for every year until it is changed. null, or no field, when nothing is said.',
       ),
+    // Optional for the same reason.
+    coverBelowC: z
+      .number()
+      .min(-20)
+      .max(20)
+      .nullable()
+      .optional()
+      .describe(
+        'Below how many degrees Celsius at night the plants of the crop have to be covered, for all of its varieties: from -20 to 20, such as 5. null, or no field, when the cold does not matter to it.',
+      ),
   })
   .describe('What is grown, such as the tomato. Its sorts are varieties.');
 

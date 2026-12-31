@@ -306,7 +306,7 @@ function serverFor(store: Store, actor: () => Actor): McpServer {
 
   addTool(server, {
     name: 'read_garden',
-    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties and with the kilograms wanted of each for a season (wishKg, null when nothing is said), and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. Each note has its id, title, year and length in characters here; read_note gives the whole text. The chores are here whole, as they are planned; read_days tells on which days they are due and which are done. The journal is in read_journal. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
+    description: `The ground of the garden: its name, area, frost days, structures and beds with their places and sizes, its crops with their varieties, with the kilograms wanted of each for a season (wishKg, null when nothing is said) and with the degrees Celsius at night below which its plants have to be covered (coverBelowC, null when the cold does not matter to it), and how many plantings begin in each year. Also the number of the last change (version) and the day of today. The plantings are in read_plantings. Each note has its id, title, year and length in characters here; read_note gives the whole text. The chores are here whole, as they are planned; read_days tells on which days they are due and which are done. The journal is in read_journal. ${PAGES} A crop whose varieties do not fit comes again with the others.`,
     input: gardenInput,
     annotations: READS,
     work: (page) => groundOf(readFrom(store), page.next),
@@ -579,8 +579,9 @@ function groundOf(
     crops: [...Map.groupBy(sorts, ({ crop }) => crop)].map(([crop, ofCrop]) => ({
       id: crop.id,
       name: crop.name,
-      // What was stored before the wishes has no such field.
+      // What was stored before one of these fields does not have it.
       wishKg: crop.wishKg ?? null,
+      coverBelowC: crop.coverBelowC ?? null,
       varieties: ofCrop.flatMap(({ variety }) =>
         variety === null ? [] : [{ id: variety.id, name: variety.name }],
       ),
