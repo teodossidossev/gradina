@@ -3,6 +3,9 @@
 <div class="content">
   <h1>Чат</h1>
 
+  @if (exchanges().length >= mostTold) {
+    <p class="soft">Тук са последните {{ mostTold }} въпроса.</p>
+  }
   @for (exchange of exchanges(); track exchange.number) {
     <section
       #row
@@ -11,6 +14,7 @@
       tabindex="-1"
     >
       <h2 [id]="'question-' + exchange.number">{{ exchange.question }}</h2>
+      <time class="soft" [attr.datetime]="exchange.at">{{ exchange.asked }}</time>
       @if (exchange.newConversation) {
         <p class="soft">Помощникът започна нов разговор и не помни казаното дотук.</p>
       }
@@ -94,6 +98,7 @@
         <textarea
           id="question"
           rows="3"
+          enterkeyhint="send"
           [value]="draft()"
           [attr.aria-describedby]="problem() === 'too_long' ? 'too-long' : null"
           (input)="write($event)"

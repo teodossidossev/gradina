@@ -12,6 +12,7 @@ import type { ChatChange, ChatQuestion } from '../../../shared/chat.ts';
 import sample from '../../../samples/garden.json';
 import { routes } from '../app.routes';
 import { EVENT_SOURCE } from '../garden/garden-data';
+import { TODAY } from '../garden/words';
 
 const FAILED = 'Помощникът не успя да отговори.';
 const INTERRUPTED = 'Сайтът се рестартира, преди да дойде отговорът.';
@@ -80,6 +81,7 @@ describe('ChatPage', () => {
           provide: EVENT_SOURCE,
           useValue: () => Object.assign(line, { close: () => undefined }),
         },
+        { provide: TODAY, useValue: () => '2027-06-28' },
       ],
     });
     http = TestBed.inject(HttpTestingController);
@@ -252,6 +254,27 @@ describe('ChatPage', () => {
     });
   });
 
+  describe('the sentence that only the last questions are here', () => {
+    const ONLY_THE_LAST = 'Тук са последните 50 въпроса.';
+    const many = (count: number): ChatQuestion[] =>
+      Array.from({ length: count }, (_, index) => answered(index + 1));
+
+    it('is not there with 49 questions, and comes with the fiftieth', async () => {
+      await open(many(49));
+      expect(words()).not.toContain('последните');
+      await write('Въпрос 50');
+      await press('Попитай');
+      sending().flush(answered(50));
+      await pass(0);
+      expect(words()).toContain(ONLY_THE_LAST);
+    });
+
+    it('stands above the first of 50 questions', async () => {
+      await open(many(50));
+      expect(plain(rows()[0]!.previousElementSibling!)).toBe(ONLY_THE_LAST);
+    });
+  });
+
   describe('without a garden', () => {
     const NO_GARDEN = 'Тук още няма градина.Внася се с командата npm run garden -- import <файл>.';
 
@@ -318,6 +341,11 @@ describe('ChatPage', () => {
       expect(textsOf('h2')).toEqual(['Въпрос 1']);
     });
 
+    it('has a field that tells the keyboard of a phone that Enter sends', async () => {
+      await open([]);
+      expect(field()!.getAttribute('enterkeyhint')).toBe('send');
+    });
+
     it('is not sent when it is empty', async () => {
       await open([]);
       expect(buttonOf('Попитай')!.disabled).toBe(true);
@@ -370,6 +398,40 @@ describe('ChatPage', () => {
       expect(rows()).toHaveLength(50);
       expect(textsOf('h2')[0]).toBe('Въпрос 2');
       expect(textsOf('h2').at(-1)).toBe('Въпрос 51');
+    });
+
+    describe('says when it was asked', () => {
+      // Neither the zone of the server's times nor the one of whoever runs the tests.
+      beforeEach(() => vi.stubEnv('TZ', 'Asia/Kolkata'));
+      afterEach(() => vi.unstubAllEnvs());
+
+      const times = (): string[] => textsOf('.exchange time');
+
+      it('by the clock of the browser, and with the whole moment for a program', async () => {
+        await open([answered(1, 'Да.', { at: '2027-06-28T08:50:00.000Z' })]);
+        expect(times()).toEqual(['28 юни, 14:20']);
+        expect(page.querySelector('time')!.dateTime).toBe('2027-06-28T08:50:00.000Z');
+        expect(textsOf('h2')).toEqual(['Въпрос 1']);
+      });
+
+      it('with the year when it is another one', async () => {
+        await open([answered(1, 'Да.', { at: '2026-06-28T08:50:00.000Z' })]);
+        expect(times()).toEqual(['28 юни 2026, 14:20']);
+      });
+
+      it('in the year of the browser when that has begun and the one of the server has not', async () => {
+        await open([
+          answered(1, 'Да.', { at: '2026-12-31T18:29:59.999Z' }),
+          answered(2, 'Да.', { at: '2026-12-31T18:30:00.000Z' }),
+        ]);
+        expect(times()).toEqual(['31 декември 2026, 23:59', '1 януари, 00:00']);
+      });
+
+      it('while it waits', async () => {
+        await open([asked(1, { at: '2027-06-28T03:35:00.000Z' })]);
+        expect(times()).toEqual(['28 юни, 09:05']);
+        expect(words()).toContain('Мисли…');
+      });
     });
 
     it('is not covered by a reading that was asked for before it', async () => {
