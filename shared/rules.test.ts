@@ -26,6 +26,9 @@ function assertOneRemark(change: (garden: Garden) => void, expected: Finding): v
   assert.deepEqual(findingsAfter(change), { errors: [], remarks: [expected] });
 }
 
+const photoNames = (count: number): string[] =>
+  Array.from({ length: count }, (_, index) => `${String(index).repeat(64)}.jpg`);
+
 test('the sample has no errors and no remarks', () => {
   assert.deepEqual(
     findingsAfter(() => undefined),
@@ -108,6 +111,8 @@ test('a garden with a value outside its limits is refused at that value', () => 
     ['journal.0.kg', undefined],
     ['journal.0.treatment', 'я'.repeat(2001)],
     ['journal.0.treatment', null],
+    ['journal.0.photos', null],
+    ['journal.0.photos', photoNames(7)],
     ['journal.0.kind', 'disease'],
   ];
   for (const [path, value] of cases) {
@@ -272,6 +277,43 @@ test('an entry of the journal needs only a day and words, and may say as much as
   const garden = gardenSchema.parse({ ...JSON.parse(SAMPLE), journal });
   assert.deepEqual(garden.journal, journal);
   assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+});
+
+test('an entry has up to six photos in their order, or stays without the field', () => {
+  const six = photoNames(6).reverse();
+  const journal = [
+    entry,
+    { ...entry, id: 'none', photos: [] },
+    { ...entry, id: 'one', photos: [`${'0123456789abcdef'.repeat(4)}.jpg`] },
+    { ...entry, id: 'most', photos: six },
+  ];
+  const garden = gardenSchema.parse({ ...JSON.parse(SAMPLE), journal });
+  assert.deepEqual(garden.journal, journal);
+  assert.deepEqual(checkGarden(garden), { errors: [], remarks: [] });
+});
+
+test('a photo of an entry has the name that the server gives, and no other', () => {
+  const letters = 'a'.repeat(64);
+  for (const photo of [
+    '',
+    `/${letters}.jpg`,
+    `../${letters}.jpg`,
+    `${'a'.repeat(32)}/${'a'.repeat(31)}.jpg`,
+    `${'a'.repeat(63)}.jpg`,
+    `${'a'.repeat(65)}.jpg`,
+    `${'A'.repeat(64)}.jpg`,
+    `${'g'.repeat(64)}.jpg`,
+    letters,
+    `${letters}.png`,
+    `${letters}-jpg`,
+    `${letters}.jpg\n`,
+    null,
+  ]) {
+    const journal = [{ ...entry, photos: [photo] }];
+    const { error } = gardenSchema.safeParse({ ...JSON.parse(SAMPLE), journal });
+    const places = error?.issues.map(({ path }) => path.join('.'));
+    assert.deepEqual(places, ['journal.0.photos.0'], String(photo));
+  }
 });
 
 test('a garden file from before the journal is a garden with an empty journal', () => {

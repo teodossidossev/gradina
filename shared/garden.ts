@@ -235,6 +235,11 @@ const chore = z
     'Work that no planting tells of itself, such as feeding the plants or putting a net over them.',
   );
 
+// The server makes a path of it, so no other form may pass.
+export const photoName = z
+  .string()
+  .regex(/^[0-9a-f]{64}\.jpg$/, 'expected 64 of the characters 0-9 and a-f, and .jpg');
+
 const journalEntry = z
   .strictObject({
     id: ownId,
@@ -261,6 +266,14 @@ const journalEntry = z
       .max(2000)
       .describe(
         'A short treatment in Bulgarian with a link to its source, in Markdown up to 2000 characters. Use "" when there is none.',
+      ),
+    // Optional, because older files and databases have entries without it.
+    photos: z
+      .array(photoName)
+      .max(6)
+      .optional()
+      .describe(
+        'The names of up to 6 photos in their order. Only the page adds photos. An empty list, or no field, when there are none.',
       ),
   })
   .describe('What was seen, done or picked in the garden.');
