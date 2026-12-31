@@ -113,8 +113,8 @@ describe('CalendarPage', () => {
     await answer(body, ticks);
   }
 
-  async function answer(body: Garden, ticks: Tick[] = []): Promise<void> {
-    http.expectOne('/api/garden').flush({ garden: body, ticks });
+  async function answer(body: Garden, ticks: Tick[] = [], visitor?: object): Promise<void> {
+    http.expectOne('/api/garden').flush({ garden: body, ticks, visitor });
     await pass(0);
   }
 
@@ -826,6 +826,45 @@ describe('CalendarPage', () => {
   it('has no way to play the year', async () => {
     await open('/calendar');
     expect(textsOf('app-day-bar button').join()).not.toContain('Пусни');
+  });
+
+  describe('the link to the reminders', () => {
+    const reminders =
+      'ntfy://ntfy.sh/made-up-topic?display=%D0%93%D1%80%D0%B0%D0%B4%D0%B8%D0%BD%D0%B0%D1%82%D0%B0';
+    const answerFor = (visitor: object): Promise<void> => answer(garden, [], visitor);
+
+    it('is the last thing on the page of a visitor who gets one', async () => {
+      await openEmpty('/calendar');
+      weather.flush({ days: WEEK });
+      await answerFor({ name: 'Стопанин', owner: true, reminders });
+      const last = page.querySelector('.content > :last-child')!;
+      expect(outline().slice(-2)).toEqual([
+        'Край на 2027.',
+        'Напомняния на телефона: Отвори в ntfy',
+      ]);
+      expect(plain(last)).toBe('Напомняния на телефона: Отвори в ntfy');
+      const link = last.querySelector('a')!;
+      expect(plain(link)).toBe('Отвори в ntfy');
+      expect(link.getAttribute('href')).toBe(reminders);
+    });
+
+    it('is not there, and neither are its words, for an owner who gets none', async () => {
+      await openEmpty('/calendar');
+      weather.flush({ days: [] });
+      await answerFor({ name: 'Стопанин', owner: true });
+      expect(textsOf('.end')).toHaveLength(1);
+      expect(plain(page)).not.toMatch(/Напомняния|ntfy/);
+      expect(page.querySelector('a[href^="ntfy:"]')).toBeNull();
+    });
+
+    it('goes away when the visitor no longer gets one', async () => {
+      await openEmpty('/calendar');
+      weather.flush({ days: [] });
+      await answerFor({ name: 'Стопанин', owner: true, reminders });
+      line.dispatchEvent(new Event('change'));
+      await answerFor({ name: 'Гост', owner: false });
+      expect(plain(page)).not.toMatch(/Напомняния|ntfy/);
+    });
   });
 
   describe('without a garden', () => {

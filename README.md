@@ -138,9 +138,8 @@ Choose a long random topic, because whoever knows it reads the messages. This ma
 node -p 'crypto.randomUUID()'
 ```
 
-Subscribe to the topic in the ntfy app on your phone. Put it into `~/.config/gradina/env` with the
-address under which you open the site, so that a press on the message opens the calendar on that day,
-and restart the service:
+Put the topic into `~/.config/gradina/env` with the address under which you open the site, so that a
+press on the message opens the calendar on that day, and restart the service:
 
 ```bash
 GRADINA_NTFY_TOPIC=your-long-random-topic
@@ -149,6 +148,10 @@ GRADINA_ADDRESS=https://garden.example.ts.net
 
 When the address has a port, it belongs there too: `https://garden.example.ts.net:8443`. Without the
 address the message comes without a link, and without the topic no message goes out.
+
+Then subscribe on your phone. On an Android phone with the ntfy app, open „Календар“ as an owner and
+press „Отвори в ntfy“ at its end. On any other phone, type the topic into the ntfy app by hand. Only an
+owner sees that link.
 
 The names of the crops and of their varieties, the titles of the chores and the warnings go to ntfy.sh as
 they are. A message that was not sent does not go out again, and `journalctl --user -u gradina` tells

@@ -38,6 +38,9 @@ export interface ApiOptions {
   photos?: string;
   // Gives the forecast. Without it `/api/weather` has no days.
   weather?: () => Promise<ForecastDay[]>;
+  // The secret topic of ntfy, which only an owner may learn. Without it nobody gets a link to the
+  // reminders.
+  topic?: string | null;
 }
 
 export interface GardenApi {
@@ -89,9 +92,11 @@ export function gardenApi({
   chat: chatOptions,
   photos,
   weather,
+  topic,
 }: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
   const chat = chatOptions && gardenChat(store, chatOptions);
+  const reminders = topic ? remindersLink(topic) : null;
 
   async function handle(
     request: IncomingMessage,
@@ -134,7 +139,12 @@ export function gardenApi({
       if (garden === null) {
         sendJson(response, 404, { error: 'no_garden' });
       } else {
-        sendJson(response, 200, { garden, version, ticks, visitor: { name, owner } });
+        sendJson(response, 200, {
+          garden,
+          version,
+          ticks,
+          visitor: { name, owner, ...(owner && reminders !== null ? { reminders } : {}) },
+        });
       }
     } else if (method === 'GET' && pathname === '/api/changes') {
       sendJson(response, 200, { changes: store.changes(CHANGES_SHOWN) });
@@ -585,6 +595,11 @@ export function sendJson(response: ServerResponse, status: number, body: unknown
     'cache-control': 'no-store',
   });
   response.end(JSON.stringify(body));
+}
+
+// Opens the ntfy app on a phone, which subscribes to the topic and shows it under this name.
+function remindersLink(topic: string): string {
+  return `ntfy://ntfy.sh/${topic}?display=${encodeURIComponent('Градината')}`;
 }
 
 function sendNothing(response: ServerResponse): void {

@@ -49,15 +49,20 @@ beforeEach(async () => {
     folder: join(folder, 'copies'),
     now: () => new Date(2027, 3, 15, 12),
   });
+  await start();
+});
+
+async function start(topic?: string | null): Promise<void> {
   server = siteServer({
     web: folder,
     store,
     hosts: [TAILNET],
     owners: ['owner@example.com'],
     health: () => ({ commit: '0a1b2c3', copy: copies.newest() }),
+    topic,
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-});
+}
 
 afterEach(async () => {
   if (server.listening) {
@@ -243,6 +248,38 @@ test('the garden is served as it was imported, with its version and the visitor'
   });
   const guest = (await ask('GET', '/api/garden', GUEST)).body as { visitor: unknown };
   assert.deepEqual(guest.visitor, { name: 'Име', owner: false });
+});
+
+test('an owner gets the link to the reminders, and nobody else learns the topic', async () => {
+  await closed();
+  await start('made-up-topic');
+  importSample();
+  const visitorFor = async (headers?: OutgoingHttpHeaders) =>
+    ((await ask('GET', '/api/garden', headers)).body as { visitor: unknown }).visitor;
+  const reminders =
+    'ntfy://ntfy.sh/made-up-topic?display=%D0%93%D1%80%D0%B0%D0%B4%D0%B8%D0%BD%D0%B0%D1%82%D0%B0';
+  assert.deepEqual(await visitorFor(OWNER), { name: 'Име', owner: true, reminders });
+  assert.deepEqual(await visitorFor(), { name: 'този компютър', owner: true, reminders });
+
+  const guest = await ask('GET', '/api/garden', GUEST);
+  assert.equal(guest.status, 200);
+  assert.doesNotMatch(JSON.stringify(guest), /made-up-topic|ntfy|reminders/);
+});
+
+test('without a topic an owner gets no link to the reminders', async () => {
+  importSample();
+  const unset = await ask('GET', '/api/garden', OWNER);
+  await closed();
+  await start(null);
+  const empty = await ask('GET', '/api/garden', OWNER);
+  for (const { body } of [unset, empty]) {
+    assert.deepEqual(body, {
+      garden: SAMPLE,
+      version: 1,
+      ticks: [],
+      visitor: { name: 'Име', owner: true },
+    });
+  }
 });
 
 test('an undo answers with the new change, and the list shows both', async () => {
