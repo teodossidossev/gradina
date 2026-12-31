@@ -5,10 +5,13 @@ import {
   bedsWords,
   daysFromTo,
   dayWords,
+  doneWords,
   fullestDayWords,
   layoutWords,
   MONTHS,
   NBSP,
+  nearDaysWords,
+  nothingToDoWords,
   seasonWords,
   SHORT_MONTHS,
   sizeWords,
@@ -16,6 +19,7 @@ import {
   untilWords,
   weekdayOf,
   weightWords,
+  workDaysWords,
 } from './words';
 
 const garden = sample as Garden;
@@ -55,6 +59,58 @@ describe('the words of a period', () => {
 
   it('tell a single day once', () => {
     expect(plain(daysFromTo('2027-06-25', '2027-06-25', '2027'))).toBe('25 юни');
+  });
+});
+
+describe('the words of days near each other', () => {
+  const words = (from: string, to: string, months = MONTHS): string =>
+    plain(nearDaysWords({ from, to }, months));
+
+  it('say the month once when it is one, and otherwise at both ends, and never the year', () => {
+    expect(words('2027-04-12', '2027-04-18')).toBe('12 – 18 април');
+    expect(words('2027-04-26', '2027-05-02')).toBe('26 април – 2 май');
+    expect(words('2027-12-27', '2027-12-31')).toBe('27 – 31 декември');
+    expect(words('2027-12-31', '2028-01-02', SHORT_MONTHS)).toBe('31 дек – 2 ян');
+    // The same month of two years is not one.
+    expect(words('2027-04-12', '2028-04-18')).toBe('12 април – 18 април');
+  });
+
+  it('say a single day once', () => {
+    expect(words('2028-01-01', '2028-01-01')).toBe('1 януари');
+  });
+
+  it('say of weeks without a work that nothing is planned', () => {
+    expect(plain(nothingToDoWords({ from: '2027-04-19', to: '2027-05-02' }))).toBe(
+      '19 април – 2 май: нищо по плана',
+    );
+  });
+});
+
+describe('the words of the days of a work', () => {
+  const week = { from: '2027-04-12', to: '2027-04-18' };
+  const words = (day: string, until: string): string => plain(workDaysWords({ day, until }, week));
+
+  it.each([
+    ['one day', '2027-04-14', '2027-04-14', '14 апр'],
+    ['one day, the Monday', '2027-04-12', '2027-04-12', '12 апр'],
+    ['the whole week', '2027-04-12', '2027-04-18', 'до 18 апр'],
+    ['from the Monday, but not to the Sunday', '2027-04-12', '2027-04-16', 'до 16 апр'],
+    ['from before the week', '2027-03-20', '2027-04-16', 'до 16 апр'],
+    ['from the Tuesday to the Sunday', '2027-04-13', '2027-04-18', '13 – 18 апр'],
+    ['inside the week', '2027-04-14', '2027-04-16', '14 – 16 апр'],
+    ['one day longer than the week', '2027-04-12', '2027-04-19', '12 – 19 апр'],
+    ['longer than the week', '2027-04-12', '2027-05-02', '12 апр – 2 май'],
+    ['from before the week and longer', '2027-03-20', '2027-04-19', '20 март – 19 апр'],
+  ])('tell %s', (_, day, until, expected) => {
+    expect(words(day, until)).toBe(expected);
+  });
+});
+
+describe('the words of a work that is done', () => {
+  it('tell the day and who it was, and the year of a day in another one', () => {
+    const tick = { work: 'feeding', day: '2027-04-13', who: 'Гост' };
+    expect(plain(doneWords(tick, '2027'))).toBe('свършено на 13 апр, Гост');
+    expect(plain(doneWords(tick, '2028'))).toBe('свършено на 13 апр 2027, Гост');
   });
 });
 

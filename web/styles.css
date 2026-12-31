@@ -19,6 +19,14 @@
   --title-open-edge: #5f7d52;
   --part-mark: var(--link);
 
+  /* What asks for nothing any more: a work that is done and weeks without one. */
+  --pale-ink: #6a7765;
+
+  /* What was not kept, and the box of a work before and after its tick. */
+  --refused: #b3301f;
+  --box-edge: #7a8a72;
+  --box-done: #3f7d2f;
+
   /* What a planting does. */
   --seedling: #7a6bb5;
   --growing: #5c9a45;
@@ -121,6 +129,15 @@
   --link-height: 24px;
   --when-width: 5.5rem;
   --dot: 12px;
+
+  /* The box of a work as it is seen, and who has done it beside the words. In the calendar there is room
+     for „12 апр – 2 май“ on one line, the names of the months stand beside their weeks, and the weeks
+     may be only so wide. */
+  --box: 22px;
+  --done-width: 14rem;
+  --when-width-wide: 7.5rem;
+  --month-column: 12rem;
+  --weeks-most: 48rem;
 
   /* The bed from near: the lawn around it, its ruler, and the number of a planting on a white disc. */
   --close-up-height: 150px;
@@ -246,7 +263,33 @@ app-garden-map {
   background: var(--card);
 }
 
-/* A button that reads as a part of the text. */
+/* A button of the top, also one that a page puts there, has its words, or its sign on a phone. */
+.buttons .small {
+  display: none;
+}
+
+@media (max-width: 699.98px) {
+  .buttons .wide {
+    display: none;
+  }
+
+  .buttons .small {
+    display: inline;
+  }
+
+  .buttons button {
+    min-width: var(--control-width);
+  }
+}
+
+/* The wider buttons still find room beside the day at 360 px. */
+@media (max-width: 699.98px) and (pointer: coarse) {
+  .buttons button {
+    padding-inline: var(--space-1);
+  }
+}
+
+/* A button or a way to a bed that reads as a part of the text. */
 .link {
   min-height: var(--link-height);
   padding: 0;

@@ -2,8 +2,10 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import type { Garden } from '../../../shared/garden.ts';
+import type { Tick } from '../../../shared/works.ts';
 import sample from '../../../samples/garden.json';
 import { EVENT_SOURCE, GardenData } from './garden-data';
+import { TODAY } from './words';
 
 const garden = sample as Garden;
 const later: Garden = { ...garden, name: 'По-нова градина' };
@@ -18,6 +20,7 @@ describe('GardenData', () => {
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: TODAY, useValue: () => '2027-06-28' },
         {
           provide: EVENT_SOURCE,
           useValue: (url: string) => {
@@ -146,5 +149,287 @@ describe('GardenData', () => {
     TestBed.inject(GardenData);
     answer(garden);
     expect(lines.map(({ url }) => url)).toEqual(['/api/events']);
+  });
+
+  describe('the ticks', () => {
+    const [shoots, feeding] = ['side-shoots:2027-06-28', 'feeding:2027-06-28'];
+    const tickOf = (work: string, day = '2027-06-28', who = 'Гост'): Tick => ({ work, day, who });
+    const answerWith = (...ticks: Tick[]): void =>
+      http.expectOne('/api/garden').flush({ garden, ticks });
+    const askedFor = (method: string, work = 'side-shoots%3A2027-06-28') =>
+      http.expectOne({ method, url: `/api/ticks/${work}` });
+
+    // The garden is read, with these ticks.
+    const openWith = (...ticks: Tick[]): GardenData => {
+      const data = TestBed.inject(GardenData);
+      answerWith(...ticks);
+      return data;
+    };
+
+    it('come with the garden, and an answer without them has none', () => {
+      const data = openWith(tickOf(feeding));
+      expect(data.ticks()).toEqual([tickOf(feeding)]);
+      say('change');
+      answer(garden);
+      expect(data.ticks()).toEqual([]);
+    });
+
+    it('are gone with the garden', () => {
+      const data = openWith(tickOf(feeding));
+      say('change');
+      fail(404, 'no_garden');
+      expect(data.ticks()).toEqual([]);
+    });
+
+    it('show a new one at once as the visitor’s own, and then as the server has kept it', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      expect(data.ticks()).toEqual([tickOf(shoots, '2027-06-28', 'ти')]);
+
+      const request = askedFor('PUT');
+      expect(request.request.body).toEqual({});
+      const kept = tickOf(shoots, '2027-06-29', 'без име');
+      request.flush(kept);
+      expect(data.ticks()).toEqual([kept]);
+      answerWith(kept);
+      expect(data.ticks()).toEqual([kept]);
+    });
+
+    it('lose one at once, and keep the others', () => {
+      const data = openWith(tickOf(shoots), tickOf(feeding));
+      data.setTick(shoots, false);
+      expect(data.ticks()).toEqual([tickOf(feeding)]);
+
+      const request = askedFor('DELETE');
+      expect(request.request.body).toBeNull();
+      request.flush(null, { status: 204, statusText: 'No Content' });
+      expect(data.ticks()).toEqual([tickOf(feeding)]);
+      answerWith(tickOf(feeding));
+    });
+
+    it('go back when the server refuses, and say so until the next try', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      askedFor('PUT').flush({ error: 'forbidden' }, { status: 403, statusText: 'No' });
+      expect(data.ticks()).toEqual([]);
+      expect([...data.refused()]).toEqual([shoots]);
+      answerWith();
+      expect([...data.refused()]).toEqual([shoots]);
+
+      data.setTick(shoots, true);
+      expect([...data.refused()]).toEqual([]);
+      askedFor('PUT').flush(tickOf(shoots));
+      answerWith(tickOf(shoots));
+      expect([...data.refused()]).toEqual([]);
+    });
+
+    it('come back when taking one away does not reach the server', () => {
+      const data = openWith(tickOf(shoots));
+      data.setTick(shoots, false);
+      askedFor('DELETE').error(new ProgressEvent('error'));
+      expect(data.ticks()).toEqual([tickOf(shoots)]);
+      expect([...data.refused()]).toEqual([shoots]);
+      answerWith(tickOf(shoots));
+    });
+
+    it('go back when the server does not answer at all', () => {
+      vi.useFakeTimers();
+      try {
+        const data = openWith();
+        data.setTick(shoots, true);
+        const request = askedFor('PUT');
+        vi.advanceTimersByTime(14_999);
+        expect(data.ticks()).toHaveLength(1);
+        vi.advanceTimersByTime(1);
+        expect(request.cancelled).toBe(true);
+        expect(data.ticks()).toEqual([]);
+        expect([...data.refused()]).toEqual([shoots]);
+        answerWith();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('say nothing of a refusal when the server has kept the tick after all', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      askedFor('PUT').error(new ProgressEvent('error'));
+      expect([...data.refused()]).toEqual([shoots]);
+      answerWith(tickOf(shoots));
+      expect(data.ticks()).toEqual([tickOf(shoots)]);
+      expect([...data.refused()]).toEqual([]);
+    });
+
+    it('keep a new one over a reading that does not have it yet, with the change of another work', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      say('change');
+      answerWith(tickOf(feeding, '2027-06-27', 'Гостенка'));
+      expect(data.ticks()).toEqual([
+        tickOf(feeding, '2027-06-27', 'Гостенка'),
+        tickOf(shoots, '2027-06-28', 'ти'),
+      ]);
+      askedFor('PUT').flush(tickOf(shoots));
+      expect(data.ticks()).toHaveLength(2);
+      answerWith(tickOf(shoots), tickOf(feeding));
+    });
+
+    it('keep one away over a reading that still has it, with the change of another work', () => {
+      const data = openWith(tickOf(shoots));
+      data.setTick(shoots, false);
+      say('change');
+      answerWith(tickOf(shoots), tickOf(feeding));
+      expect(data.ticks()).toEqual([tickOf(feeding)]);
+      askedFor('DELETE').flush(null, { status: 204, statusText: 'No Content' });
+      expect(data.ticks()).toEqual([tickOf(feeding)]);
+      answerWith(tickOf(feeding));
+    });
+
+    it('do not believe a reading that was asked for before the answer to the tick', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      say('change');
+      const old = http.expectOne('/api/garden');
+      askedFor('PUT').flush(tickOf(shoots));
+      expect(old.cancelled).toBe(true);
+      // Somebody else has taken it away in the meantime.
+      answerWith();
+      expect(data.ticks()).toEqual([]);
+    });
+
+    it('send two presses one after the other and show the last one all the time', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      data.setTick(shoots, false);
+      expect(data.ticks()).toEqual([]);
+      http.expectNone({ method: 'DELETE' });
+
+      askedFor('PUT').flush(tickOf(shoots));
+      expect(data.ticks()).toEqual([]);
+      http.expectNone('/api/garden');
+      askedFor('DELETE').flush(null, { status: 204, statusText: 'No Content' });
+      answerWith();
+      expect(data.ticks()).toEqual([]);
+    });
+
+    it('say that the last press was not kept, until a reading knows better', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      data.setTick(shoots, false);
+      // The tick is written and only its answer is lost.
+      askedFor('PUT').error(new ProgressEvent('error'));
+      askedFor('DELETE').error(new ProgressEvent('error'));
+      expect([...data.refused()]).toEqual([shoots]);
+      http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      expect([...data.refused()]).toEqual([shoots]);
+
+      say('change');
+      answerWith(tickOf(shoots));
+      expect(data.ticks()).toEqual([tickOf(shoots)]);
+      expect([...data.refused()]).toEqual([shoots]);
+
+      say('change');
+      answerWith();
+      expect([...data.refused()]).toEqual([]);
+    });
+
+    it('ask for the last press also when the one before it was refused', () => {
+      const data = openWith(tickOf(shoots));
+      data.setTick(shoots, false);
+      data.setTick(shoots, true);
+      askedFor('DELETE').flush({ error: 'internal' }, { status: 500, statusText: 'No' });
+      expect(data.ticks()).toEqual([tickOf(shoots, '2027-06-28', 'ти')]);
+      expect([...data.refused()]).toEqual([]);
+      askedFor('PUT').flush(tickOf(shoots));
+      answerWith(tickOf(shoots));
+      expect([...data.refused()]).toEqual([]);
+    });
+
+    // A second press waits while the first one is answered and a reading from before that comes late.
+    it('go back to a new one that was kept, though a late reading does not have it', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      data.setTick(shoots, false);
+      say('change');
+      askedFor('PUT').flush(tickOf(shoots));
+      answerWith(tickOf(feeding));
+      // What somebody else has changed is taken over.
+      expect(data.ticks()).toEqual([tickOf(feeding)]);
+
+      askedFor('DELETE').flush({ error: 'internal' }, { status: 500, statusText: 'No' });
+      http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      expect(data.ticks()).toEqual([tickOf(feeding), tickOf(shoots)]);
+      expect([...data.refused()]).toEqual([shoots]);
+    });
+
+    it('stay without one that was taken away, though a late reading still has it', () => {
+      const data = openWith(tickOf(shoots));
+      data.setTick(shoots, false);
+      data.setTick(shoots, true);
+      say('change');
+      askedFor('DELETE').flush(null, { status: 204, statusText: 'No Content' });
+      answerWith(tickOf(shoots), tickOf(feeding));
+
+      askedFor('PUT').flush({ error: 'internal' }, { status: 500, statusText: 'No' });
+      http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      expect(data.ticks()).toEqual([tickOf(feeding)]);
+      expect([...data.refused()]).toEqual([shoots]);
+    });
+
+    it('believe a reading that was asked for after the answer, while the next press waits', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      data.setTick(shoots, false);
+      askedFor('PUT').flush(tickOf(shoots));
+      // Somebody else has ticked it since then.
+      const newer = tickOf(shoots, '2027-06-29', 'Гостенка');
+      say('change');
+      answerWith(newer);
+
+      askedFor('DELETE').flush({ error: 'internal' }, { status: 500, statusText: 'No' });
+      http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      expect(data.ticks()).toEqual([newer]);
+    });
+
+    // The words for a failed reading would push the rows away from under the finger.
+    it('leave a failed reading after them to the row, and only that one', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      askedFor('PUT').error(new ProgressEvent('error'));
+      http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      expect(data.state()).toBe('ready');
+      expect([...data.refused()]).toEqual([shoots]);
+
+      say('change');
+      http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      expect(data.state()).toBe('failed');
+    });
+
+    it('do not hide the failure of a reading that a change has asked for', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      data.setTick(feeding, true);
+      say('change');
+      const asked = http.expectOne('/api/garden');
+      askedFor('PUT').flush(tickOf(shoots));
+      const askedAgain = http.expectOne('/api/garden');
+      expect([asked.cancelled, askedAgain.cancelled]).toEqual([true, false]);
+      askedFor('PUT', 'feeding%3A2027-06-28').flush(tickOf(feeding));
+      http.expectOne('/api/garden').error(new ProgressEvent('error'));
+      expect(data.state()).toBe('failed');
+    });
+
+    it('do not wait for another work', () => {
+      const data = openWith();
+      data.setTick(shoots, true);
+      data.setTick(feeding, true);
+      askedFor('PUT', 'feeding%3A2027-06-28').flush(tickOf(feeding));
+      expect(data.ticks()).toEqual([tickOf(feeding), tickOf(shoots, '2027-06-28', 'ти')]);
+      const between = http.expectOne('/api/garden');
+      askedFor('PUT').flush(tickOf(shoots));
+      expect(between.cancelled).toBe(true);
+      answerWith(tickOf(shoots), tickOf(feeding));
+      expect(data.ticks()).toHaveLength(2);
+    });
   });
 });

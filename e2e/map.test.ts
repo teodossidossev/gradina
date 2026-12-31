@@ -107,10 +107,12 @@ test('a bed is chosen from the work of the week, tells its year and is given up'
   page,
 }) => {
   await page.goto('/?day=2027-04-08');
-  const work = page.getByRole('region', { name: 'Тази седмица' }).getByRole('listitem');
-  await work
+  // The map opens on another day than the one of its clock.
+  const week = page.getByRole('region', { name: 'Седмица', exact: true });
+  await week
+    .getByRole('listitem')
     .filter({ hasText: 'Домат Ранна зора' })
-    .getByRole('button', { name: 'Оранжерия запад' })
+    .getByRole('link', { name: 'Оранжерия запад' })
     .click();
   await expect(page).toHaveURL('/?day=2027-04-08&bed=greenhouse-west');
 
@@ -288,11 +290,11 @@ const pressable = async (browser: Browser, width: number, hasTouch: boolean, bod
   const found = await page.evaluate(() => {
     const root = document.documentElement;
     const all = (selector: string) => [...document.querySelectorAll(selector)];
-    // Whether a press so far from the middle of a button still reaches it.
+    // Whether a press so far from the middle of a button or a link still reaches it.
     const isHit = (button: Element, away: number): boolean => {
       const { left, width, top, height } = button.getBoundingClientRect();
       const [x, y] = [left + width / 2, top + height / 2 + away];
-      return document.elementFromPoint(x, y)?.closest('button') === button;
+      return document.elementFromPoint(x, y)?.closest('button, a') === button;
     };
     return {
       sideways: root.scrollWidth - root.clientWidth,
@@ -302,7 +304,11 @@ const pressable = async (browser: Browser, width: number, hasTouch: boolean, bod
       }),
       lists: all('select').length,
       line: document.querySelector('.line')!.getBoundingClientRect().height,
-      rows: all('.lines li').map((row) => row.getBoundingClientRect().height),
+      rows: all('app-work-list li').map((row) => row.getBoundingClientRect().height),
+      boxes: all('app-work-list input').map((box) => {
+        const { width, height } = box.getBoundingClientRect();
+        return { width, height };
+      }),
       links: all('.link').map((link) => {
         link.scrollIntoView({ block: 'center', behavior: 'instant' });
         return { above: isHit(link, -20), middle: isHit(link, 0), below: isHit(link, 20) };
@@ -328,9 +334,10 @@ for (const width of [390, 360]) {
         // The buttons of the top, and the carrots, the cucumbers and the thyme that are picked.
         expect(framed).toHaveLength(7 + lists);
         expect(lists).toBe(body === twoYears ? 1 : 0);
-        // The way back to the whole garden, and the beds of the two works.
-        expect(links).toHaveLength(3);
+        // The way back to the whole garden, the beds of the four works and the notes of three.
+        expect(links).toHaveLength(1 + 5 + 3);
       }
+      expect(touch.boxes).toEqual(Array.from({ length: 4 }, () => ({ width: 44, height: 44 })));
 
       for (const { name, width: wide, height } of touch.framed) {
         expect(wide, name).toBeGreaterThanOrEqual(44);
@@ -346,7 +353,7 @@ for (const width of [390, 360]) {
       expect(mouse.links).toEqual(
         mouse.links.map(() => ({ above: false, middle: true, below: false })),
       );
-      expect(touch.rows).toHaveLength(2);
+      expect(touch.rows).toHaveLength(4);
       expect(touch.rows).toEqual(mouse.rows);
     });
   }

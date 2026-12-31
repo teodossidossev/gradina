@@ -1,7 +1,8 @@
 import { InjectionToken } from '@angular/core';
 import type { Day } from '../../../shared/day.ts';
 import type { Bed, Crop, Garden, Planting, Variety } from '../../../shared/garden.ts';
-import { placesOf, type EventKind } from '../../../shared/season.ts';
+import { countOf, placesOf, type EventKind, type GardenEvent } from '../../../shared/season.ts';
+import type { Tick, Week, Work } from '../../../shared/works.ts';
 import { dottedLines } from './plants';
 
 // Keeps a number and what it counts on one line.
@@ -80,6 +81,30 @@ export function daysFromTo(from: Day, to: Day, year: string, months = SHORT_MONT
   const [first, last] = [dayInYear(from, year, months), dayInYear(to, year, months)];
   return from === to ? first : `${first}${NBSP}– ${last}`;
 }
+
+// Days that lie near each other, so none says its year: „12 – 18 април“, „26 април – 2 май“.
+export function nearDaysWords({ from, to }: Week, months = SHORT_MONTHS): string {
+  if (from === to) {
+    return dayWords(from, months);
+  }
+  const isOneMonth = from.slice(0, 7) === to.slice(0, 7);
+  const first = isOneMonth ? String(Number(from.slice(8))) : dayWords(from, months);
+  return `${first}${NBSP}– ${dayWords(to, months)}`;
+}
+
+// When a work may be done, as its row in this week says it.
+export function workDaysWords({ day, until }: Pick<Work, 'day' | 'until'>, week: Week): string {
+  const isToTheEnd = day <= week.from && until <= week.to && day !== until;
+  return isToTheEnd
+    ? `до${NBSP}${dayWords(until, SHORT_MONTHS)}`
+    : nearDaysWords({ from: day, to: until });
+}
+
+export const doneWords = ({ day, who }: Tick, year: string): string =>
+  `свършено на${NBSP}${dayInYear(day, year)}, ${who}`;
+
+export const nothingToDoWords = (days: Week): string =>
+  `${nearDaysWords(days, MONTHS)}: нищо по плана`;
 
 // How many beds of all have plants, and in how many of them something is picked.
 export function bedsWords(standing: number, picked: number, total: number): string {
@@ -185,6 +210,15 @@ export const EVENT_WORDS: Record<EventKind, string> = {
   harvest: 'Започни да береш',
   clear: 'Извади',
 };
+
+// What is counted when it happens. Picking and clearing are about the whole planting.
+const COUNTED: readonly EventKind[] = ['sow_seedlings', 'sow', 'plant'];
+
+// What an event is about, after its own word: „Домат Ранна зора, 8 бр.“.
+export function aboutWords(event: GardenEvent, sort: Sort | undefined): string {
+  const amount = COUNTED.includes(event.kind) ? `, ${countWords(countOf(event))}` : '';
+  return (sort === undefined ? '' : sortWords(sort)) + amount;
+}
 
 export interface Sort {
   crop: Crop;

@@ -1,5 +1,7 @@
 import { TestBed } from '@angular/core/testing';
-import type { Garden, Planting } from '../../../shared/garden.ts';
+import { provideRouter } from '@angular/router';
+import type { Chore, Garden, Planting } from '../../../shared/garden.ts';
+import { weekAround, worksListed, type Tick } from '../../../shared/works.ts';
 import sample from '../../../samples/garden.json';
 import { WeekCards } from './week-cards';
 import { NBSP } from './words';
@@ -7,17 +9,39 @@ import { NBSP } from './words';
 const garden = sample as Garden;
 const plantingOf = (id: string): Planting => garden.plantings.find((one) => one.id === id)!;
 
-async function open(day: string, plantings = garden.plantings) {
+beforeEach(() => TestBed.configureTestingModule({ providers: [provideRouter([])] }));
+
+// Without chores, unless the test names some.
+async function open(
+  day: string,
+  plantings = garden.plantings,
+  {
+    chores = [],
+    ticks = [],
+    today = '2027-06-28',
+  }: { chores?: Chore[]; ticks?: Tick[]; today?: string } = {},
+) {
   const fixture = TestBed.createComponent(WeekCards);
+  const body: Garden = { ...garden, plantings, chores };
   const show = async (shown: string) => {
+    const { from, to } = weekAround(shown);
     fixture.componentRef.setInput('day', shown);
+    fixture.componentRef.setInput('works', worksListed(body, ticks, from, to));
     await fixture.whenStable();
   };
-  fixture.componentRef.setInput('garden', { ...garden, plantings });
+  fixture.componentRef.setInput('garden', body);
+  fixture.componentRef.setInput('today', today);
+  fixture.componentRef.setInput('ticks', ticks);
+  fixture.componentRef.setInput('refused', new Set());
   await show(day);
   const cards = fixture.nativeElement as HTMLElement;
+  const { bedChosen, workBedChosen, tickChange } = fixture.componentInstance;
   const chosen: string[] = [];
-  fixture.componentInstance.bedChosen.subscribe((bed) => chosen.push(bed));
+  bedChosen.subscribe((bed) => chosen.push(bed));
+  // What the rows of the works ask for.
+  const asked: unknown[] = [];
+  workBedChosen.subscribe((bed) => asked.push(bed));
+  tickChange.subscribe((change) => asked.push(change));
   const textsOf = (selector: string, within: Element = cards): string[] =>
     [...within.querySelectorAll(selector)].map((one) =>
       (one.textContent ?? '').replaceAll(NBSP, ' ').replace(/\s+/g, ' ').trim(),
@@ -25,7 +49,7 @@ async function open(day: string, plantings = garden.plantings) {
   // The day, the words and the bed of every line.
   const linesOf = (selector: string): string[] =>
     [...cards.querySelectorAll(`${selector} li`)].map((one) =>
-      textsOf('.when, p, button', one).join(' '),
+      textsOf('.when, label, .places, .seedlings p, .seedlings button', one).join(' '),
     );
   const press = (selector: string, index = 0) =>
     cards.querySelectorAll<HTMLElement>(`${selector} button`)[index]?.click();
@@ -34,10 +58,19 @@ async function open(day: string, plantings = garden.plantings) {
     [...cards.querySelectorAll(`${selector} li`)].map((one) =>
       textsOf('.when:not(.visually-hidden)', one).join(' '),
     );
-  return { show, textsOf, linesOf, daysSeen, press, chosen };
+  return { cards, show, textsOf, linesOf, daysSeen, press, chosen, asked };
 }
 
 describe('„Тази седмица“', () => {
+  it('is called so only in the week of today', async () => {
+    const { textsOf, show } = await open('2027-06-28', garden.plantings, { today: '2027-07-04' });
+    expect(textsOf('.week h2')).toEqual(['Тази седмица']);
+    await show('2027-07-05');
+    expect(textsOf('.week h2')).toEqual(['Седмица']);
+    await show('2027-06-27');
+    expect(textsOf('.week h2')).toEqual(['Седмица']);
+  });
+
   it('goes from Monday to Sunday, whichever of its days is chosen', async () => {
     const { textsOf, show } = await open('2027-06-28');
     expect(textsOf('.days')).toEqual(['28 юни – 4 юли']);
@@ -78,10 +111,24 @@ describe('„Тази седмица“', () => {
     expect(textsOf('.week .when')).toEqual(['30 апр', '2 май']);
     await show('2027-12-31');
     expect(textsOf('.days')).toEqual(['27 декември – 2 януари 2028']);
-    expect(textsOf('.week .when')).toEqual(['27 дек', '2 ян 2028']);
+    expect(textsOf('.week .when')).toEqual(['27 дек', '2 ян']);
     await show('2028-01-01');
     expect(textsOf('.days')).toEqual(['27 декември 2027 – 2 януари']);
-    expect(textsOf('.week .when')).toEqual(['27 дек 2027', '2 ян']);
+    expect(textsOf('.week .when')).toEqual(['27 дек', '2 ян']);
+  });
+
+  it('has the chores too, with a longer one also after its first week', async () => {
+    const { linesOf, show } = await open('2027-04-19', garden.plantings, { chores: garden.chores });
+    expect(linesOf('.week')).toEqual([
+      '19 – 30 апр Опъни мрежата против градушка цялата градина',
+      '20 апр Засади Краставица Зелена лоза, 5 бр. Оранжерия изток',
+      '20 апр Започни да береш Лук Златна глава Каса 1',
+    ]);
+    await show('2027-04-26');
+    expect(linesOf('.week')).toEqual([
+      'до 30 апр Опъни мрежата против градушка цялата градина',
+      '1 май Започни да береш Маруля Пролетна роза Каса 2',
+    ]);
   });
 
   it('shows a day with two works once, and says it to a screen reader in both lines', async () => {
@@ -103,6 +150,17 @@ describe('„Тази седмица“', () => {
     const { textsOf } = await open('2027-06-28');
     expect(textsOf('.week .nothing')).toEqual([
       'Няма работа по плана. Следващото е на 5 юли: започни да береш Фасул Жълта шушулка.',
+    ]);
+  });
+
+  it('names a chore when it comes next, with its title as it is written', async () => {
+    const chore = { ...garden.chores[0]!, everyWeeks: null, from: '2027-07-05', to: '2027-07-09' };
+    // This one goes on in the next week, but it is done.
+    const begun = { ...chore, id: 'begun', title: 'Полей', from: '2027-06-20', to: '2027-07-20' };
+    const ticks = [{ work: 'begun', day: '2027-06-21', who: 'Гост' }];
+    const { textsOf } = await open('2027-06-28', [], { chores: [begun, chore], ticks });
+    expect(textsOf('.week .nothing')).toEqual([
+      'Няма работа по плана. Следващото е на 5 юли: Махни колтуците.',
     ]);
   });
 
@@ -128,10 +186,15 @@ describe('„Тази седмица“', () => {
     expect(first.textsOf('.days')).toEqual(['1 януари – 2 януари']);
   });
 
-  it('chooses the bed of a line', async () => {
-    const { press, chosen } = await open('2027-04-08');
-    press('.week', 1);
-    expect(chosen).toEqual(['greenhouse-west']);
+  it('passes on a tick and the bed of a work with its day', async () => {
+    const { cards, chosen, asked } = await open('2027-04-08');
+    cards.querySelectorAll<HTMLElement>('.week input')[1]?.click();
+    cards.querySelectorAll<HTMLElement>('.week a')[1]?.click();
+    expect(asked).toEqual([
+      { work: 'early-tomatoes:plant', done: true },
+      { day: '2027-04-08', bed: 'greenhouse-west' },
+    ]);
+    expect(chosen).toEqual([]);
   });
 });
 

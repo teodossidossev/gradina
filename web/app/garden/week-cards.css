@@ -42,7 +42,7 @@ ul {
   padding: var(--space-3) 0;
 }
 
-/* The works of one day stand together under its date. */
+/* The seedlings that go out on one day stand together under its date. */
 .lines li + li:not(.same-day) {
   border-top: var(--line-thin) solid var(--line);
 }

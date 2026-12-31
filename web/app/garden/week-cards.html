@@ -1,22 +1,18 @@
 <section class="card week" aria-labelledby="week-heading">
-  <h2 id="week-heading">Тази седмица</h2>
+  <h2 id="week-heading">{{ isThisWeek() ? 'Тази седмица' : 'Седмица' }}</h2>
   <p class="days">{{ weekWords() }}</p>
-  @if (events().length > 0) {
-    <ul class="lines">
-      @for (event of events(); track event.id) {
-        <li [class.same-day]="event.dayIsAbove">
-          <span class="when" [class.visually-hidden]="event.dayIsAbove">{{ event.when }}</span>
-          <div>
-            <p>
-              <strong>{{ event.what }}</strong> {{ event.about }}
-            </p>
-            <button type="button" class="link" (click)="bedChosen.emit(event.bed)">
-              {{ event.bedWords }}
-            </button>
-          </div>
-        </li>
-      }
-    </ul>
+  @if (works().length > 0) {
+    <app-work-list
+      [garden]="garden()"
+      [works]="works()"
+      [ticks]="ticks()"
+      [refused]="refused()"
+      [year]="year()"
+      [week]="week()"
+      [bedsOnPage]="true"
+      (tickChange)="tickChange.emit($event)"
+      (bedChosen)="workBedChosen.emit($event)"
+    />
   } @else {
     <p class="nothing">Няма работа по плана. {{ next() }}</p>
   }

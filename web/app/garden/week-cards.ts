@@ -1,14 +1,10 @@
 import { Component, computed, input, output } from '@angular/core';
-import { addDays, daysBetween, type Day } from '../../../shared/day.ts';
+import { addDays, type Day } from '../../../shared/day.ts';
 import type { Garden, Planting } from '../../../shared/garden.ts';
-import {
-  countOf,
-  eventsBetween,
-  pickedBetween,
-  stageOn,
-  standingOn,
-  type EventKind,
-} from '../../../shared/season.ts';
+import { pickedBetween, stageOn, standingOn } from '../../../shared/season.ts';
+import { weekAround, worksBetween, type Tick, type Work } from '../../../shared/works.ts';
+import { WorkList, type TickChange, type WorkBed } from '../works/work-list';
+import { firstDayOf, lastDayOf } from './day-bar';
 import {
   countWords,
   daysFromTo,
@@ -20,67 +16,60 @@ import {
   sortWords,
 } from './words';
 
-const LAST_OF_WEEK = 6;
-
-// The first and the last day that can be written.
-const ENDS: readonly [Day, Day] = ['0000-01-01', '9999-12-31'];
-
-// What is counted when it happens. Picking and clearing are about the whole planting.
-const COUNTED: readonly EventKind[] = ['sow_seedlings', 'sow', 'plant'];
-
 // The work of the week, the seedlings at home and what is picked on the day.
 @Component({
   selector: 'app-week-cards',
+  imports: [WorkList],
   templateUrl: './week-cards.html',
   styleUrl: './week-cards.css',
 })
 export class WeekCards {
   readonly garden = input.required<Garden>();
   readonly day = input.required<Day>();
+  readonly today = input.required<Day>();
+  // Those of the week of the day.
+  readonly works = input.required<Work[]>();
+  readonly ticks = input.required<Tick[]>();
+  readonly refused = input.required<ReadonlySet<string>>();
+  readonly tickChange = output<TickChange>();
   // The id of a bed that the reader wants to see.
   readonly bedChosen = output<string>();
+  readonly workBedChosen = output<WorkBed>();
 
-  private readonly year = computed(() => this.day().slice(0, 4));
-  private readonly lastDay = computed<Day>(() => `${this.year()}-12-31`);
+  protected readonly year = computed(() => this.day().slice(0, 4));
+  private readonly lastDay = computed(() => lastDayOf(this.year()));
   private readonly sorts = computed(() => sortsOf(this.garden()));
   private readonly bedNames = computed(
     () => new Map(this.garden().beds.map(({ id, name }) => [id, name])),
   );
 
-  private readonly week = computed(() => weekAround(this.day()));
+  protected readonly week = computed(() => weekAround(this.day()));
+  protected readonly isThisWeek = computed(
+    () => this.week().from === weekAround(this.today()).from,
+  );
   protected readonly weekWords = computed(() => {
     const { from, to } = this.week();
     return daysFromTo(from, to, this.year(), MONTHS);
   });
 
-  protected readonly events = computed(() => {
-    const { from, to } = this.week();
-    return eventsBetween(this.garden(), from, to).map((event, index, all) => {
-      const { kind, planting, day } = event;
-      const bed = this.bedNames().get(planting.bed) ?? '';
-      const amount = COUNTED.includes(kind) ? `, ${countWords(countOf(event))}` : '';
-      return {
-        id: `${kind} ${planting.id}`,
-        when: dayInYear(day, this.year()),
-        dayIsAbove: all[index - 1]?.day === day,
-        what: EVENT_WORDS[kind],
-        about: this.nameOf(planting) + amount,
-        bed: planting.bed,
-        bedWords: kind === 'sow_seedlings' ? `за ${bed}` : bed,
-      };
-    });
-  });
-
-  // The first event after the week in the same year, in words.
+  // The first work that begins after the week in the same year, in words.
   protected readonly next = computed(() => {
     const { to } = this.week();
     if (to >= this.lastDay()) {
       return null;
     }
-    const [event] = eventsBetween(this.garden(), addDays(to, 1), this.lastDay());
-    return event === undefined
-      ? null
-      : `Следващото е на ${dayWords(event.day)}: ${EVENT_WORDS[event.kind].toLowerCase()} ${this.nameOf(event.planting)}.`;
+    const work = worksBetween(this.garden(), addDays(to, 1), this.lastDay()).find(
+      ({ day }) => day > to,
+    );
+    if (work === undefined) {
+      return null;
+    }
+    const { day, event, chore } = work;
+    const words =
+      event === null
+        ? chore.title
+        : `${EVENT_WORDS[event.kind].toLowerCase()} ${this.nameOf(event.planting)}`;
+    return `Следващото е на ${dayWords(day)}: ${words}.`;
   });
 
   protected readonly seedlings = computed(() =>
@@ -118,7 +107,7 @@ export class WeekCards {
   });
 
   protected readonly nothingPicked = computed(() => {
-    const before = pickedBetween(this.garden(), `${this.year()}-01-01`, this.day()).length > 0;
+    const before = pickedBetween(this.garden(), firstDayOf(this.year()), this.day()).length > 0;
     const after = pickedBetween(this.garden(), this.day(), this.lastDay()).length > 0;
     return before === after ? 'Сега нищо.' : after ? 'Още нищо.' : 'Вече нищо.';
   });
@@ -127,14 +116,4 @@ export class WeekCards {
     const sort = this.sorts().get(variety);
     return sort === undefined ? '' : sortWords(sort);
   }
-}
-
-// From Monday to Sunday, but not beyond the days that can be written.
-function weekAround(day: Day): { from: Day; to: Day } {
-  const sinceMonday = (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
-  const [first, last] = ENDS;
-  return {
-    from: addDays(day, -Math.min(sinceMonday, daysBetween(first, day))),
-    to: addDays(day, Math.min(LAST_OF_WEEK - sinceMonday, daysBetween(day, last))),
-  };
 }

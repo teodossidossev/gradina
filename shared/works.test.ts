@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Chore, Garden, Planting } from './garden.ts';
-import { workOf, worksBetween } from './works.ts';
+import { lateWorks, weekAround, workOf, worksBetween, worksListed } from './works.ts';
 
 const tomatoes: Planting = {
   id: 'tomatoes',
@@ -260,4 +260,66 @@ test('a chore that begins on another day of the same week keeps the id of its wo
   );
   assert.equal(work?.id, 'feeding:2027-03-01');
   assert.equal(work.day, '2027-03-05');
+});
+
+const tickOf = (work: string) => ({ work, day: '2027-05-01', who: 'Гост' });
+// Done once, on the day itself or up to it.
+const once = (id: string, to: string, from = to): Chore => ({ ...net, id, from, to });
+
+test('a work is late from the day after its last one and for 60 days', () => {
+  const lateOn = (chore: Chore, day: string) =>
+    lateWorks(gardenOf([], [chore]), [], day).map(({ id }) => id);
+
+  // The 30th of June is the 60th day after the 1st of May.
+  assert.deepEqual(lateOn(once('mulch', '2027-05-01'), '2027-06-30'), ['mulch']);
+  assert.deepEqual(lateOn(once('mulch', '2027-05-01'), '2027-07-01'), []);
+  assert.deepEqual(lateOn(once('mulch', '2027-05-01'), '2027-05-02'), ['mulch']);
+  // It ends on the day itself, so there is still time for it.
+  assert.deepEqual(lateOn(once('mulch', '2027-05-01'), '2027-05-01'), []);
+  // It began in time, but it is not over.
+  assert.deepEqual(lateOn(once('mulch', '2027-05-03', '2027-04-20'), '2027-05-01'), []);
+  // Only its end counts, however long ago it began.
+  assert.deepEqual(lateOn(once('mulch', '2027-05-01', '2027-01-01'), '2027-06-30'), ['mulch']);
+});
+
+test('a work with a tick is not late, and the others come by their first day', () => {
+  const chores = [once('second', '2027-04-29'), once('done', '2027-04-28'), feeding];
+  const late = lateWorks(gardenOf([tomatoes], chores), [tickOf('done')], '2027-05-01');
+  assert.deepEqual(
+    late.map(({ id }) => id),
+    [
+      'feeding:2027-03-01',
+      'feeding:2027-03-15',
+      'feeding:2027-03-29',
+      'tomatoes:plant',
+      'feeding:2027-04-12',
+      'feeding:2027-04-26',
+      'second',
+    ],
+  );
+});
+
+test('a list of days has what begins in them and what is still open from before', () => {
+  const garden = gardenOf(
+    [],
+    [net, once('begins', '2027-05-20', '2027-04-14'), once('one', '2027-04-18')],
+  );
+  const listed = (from: string, to: string, ...done: string[]) =>
+    worksListed(garden, done.map(tickOf), from, to).map(({ id }) => id);
+
+  assert.deepEqual(listed('2027-04-12', '2027-04-18'), ['net', 'begins', 'one']);
+  // A tick takes away only what began before the days.
+  assert.deepEqual(listed('2027-04-12', '2027-04-18', 'net', 'begins', 'one'), ['begins', 'one']);
+  // The last day of `net` is the first one of the list, and then it is over.
+  assert.deepEqual(listed('2027-04-30', '2027-05-06'), ['net', 'begins']);
+  assert.deepEqual(listed('2027-05-01', '2027-05-06'), ['begins']);
+});
+
+test('a week goes from Monday to Sunday, but not beyond the days that can be written', () => {
+  const april = { from: '2027-04-12', to: '2027-04-18' };
+  assert.deepEqual(weekAround('2027-04-12'), april);
+  assert.deepEqual(weekAround('2027-04-18'), april);
+  assert.deepEqual(weekAround('2028-01-01'), { from: '2027-12-27', to: '2028-01-02' });
+  assert.deepEqual(weekAround('0000-01-02'), { from: '0000-01-01', to: '0000-01-02' });
+  assert.deepEqual(weekAround('9999-12-31'), { from: '9999-12-27', to: '9999-12-31' });
 });
