@@ -178,7 +178,7 @@ button.name:hover {
   outline-offset: 0;
 }
 
-.lines .words p {
+.words p {
   color: var(--refused);
   font-weight: 600;
 }
@@ -200,6 +200,30 @@ button.name:hover {
 
 .planting .roots {
   color: var(--ink);
+}
+
+/* The number between its buttons, and what follows from it after them. „Върни“ on a line of its own is
+   pressed also above its word, and must not cover the buttons there. */
+div.roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc((var(--control-height) - var(--link-height)) / 2) var(--space-2);
+  align-items: center;
+  padding: var(--space-1) 0;
+}
+
+.roots > * {
+  font-size: var(--small-size);
+}
+
+.roots > button:not(.link) {
+  min-width: var(--control-width);
+}
+
+/* About as wide as three digits, so that „+“ stays under the finger when one goes away. */
+.roots .count {
+  min-width: var(--space-5);
+  text-align: center;
 }
 
 .counted {
@@ -224,6 +248,12 @@ button.name:hover {
   .name {
     min-height: var(--control-height);
     padding-block: calc((var(--control-height) - 1lh) / 2);
+  }
+
+  /* The word is a little narrower than a finger. */
+  .wish .link,
+  .roots .link {
+    min-width: var(--control-width);
   }
 
   /* With letters smaller than those of the page a phone would enlarge it around the field. */

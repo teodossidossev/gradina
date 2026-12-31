@@ -2,10 +2,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { LEAST_WISH_KG, MOST_WISH_KG } from '../shared/crops.ts';
 import type { Day } from '../shared/day.ts';
-import { day } from '../shared/garden.ts';
+import { day, gardenSchema, type Garden, type Planting } from '../shared/garden.ts';
+import { withRoots } from '../shared/roots.ts';
 import type { Tick } from '../shared/works.ts';
 import type { CopyTry } from './copies.ts';
-import { StoreError, type Change, type Store } from './store.ts';
+import { StoreError, type Actor, type Change, type ChangeResult, type Store } from './store.ts';
 import { mayChange, mayTick, mayUntick, type Visitor } from './visitor.ts';
 
 export interface Health {
@@ -40,12 +41,16 @@ const REFUSALS: Partial<Record<StoreError['code'], string>> = {
   breaks_rules: 'Ако върнеш тази промяна, в градината ще има грешки.',
 };
 
+// Why another number of roots is refused.
+const NO_PLACE = 'Тук няма място за още един корен.';
+
 const tickBody = z.strictObject({ day: day.optional() });
-// The crop whose wish after the undo is asked for.
-const undoBody = z.object({ crop: z.string() });
+// The crop whose wish after the undo is asked for, or the planting whose roots are.
+const undoBody = z.object({ crop: z.string().optional(), planting: z.string().optional() });
 const wishBody = z.strictObject({
   kg: z.number().min(LEAST_WISH_KG).max(MOST_WISH_KG).nullable(),
 });
+const rootsBody = z.strictObject({ count: gardenSchema.shape.plantings.element.shape.count });
 
 export function gardenApi({ store, health }: ApiOptions): GardenApi {
   const listeners = listenersOf(store);
@@ -61,10 +66,16 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
     const undo = /^\/api\/changes\/([^/]+)\/undo$/.exec(pathname);
     const tick = /^\/api\/ticks\/([^/]+)$/.exec(pathname);
     const wish = /^\/api\/crops\/([^/]+)\/wish$/.exec(pathname);
+    const roots = /^\/api\/plantings\/([^/]+)\/count$/.exec(pathname);
+    const planting = /^\/api\/plantings\/([^/]+)$/.exec(pathname);
     if (method === 'POST' && undo !== null) {
       await answerUndo(request, response, visitor, String(undo[1]));
     } else if (method === 'PUT' && wish !== null) {
       await answerWish(request, response, visitor, String(wish[1]));
+    } else if (method === 'PUT' && roots !== null) {
+      await answerRoots(request, response, visitor, String(roots[1]));
+    } else if (method === 'DELETE' && planting !== null) {
+      answerRemoval(request, response, visitor, String(planting[1]));
     } else if (method === 'PUT' && tick !== null) {
       await answerTick(request, response, visitor, String(tick[1]));
     } else if (method === 'DELETE' && tick !== null) {
@@ -114,19 +125,26 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
     }
     let change: Change;
     try {
-      const { login, name } = visitor;
-      ({ change } = store.undo(Number(number), { who: { login, name }, via: 'site' }));
+      ({ change } = store.undo(Number(number), onSite(visitor)));
     } catch (error) {
       sendRefusal(response, error);
       return;
     }
     // A page may not have read yet what stood there before the change that it takes back.
-    const crop = undoBody.safeParse(wanted).data?.crop;
-    sendJson(response, 200, crop === undefined ? change : { ...change, wishKg: wishNow(crop) });
+    const { crop, planting } = undoBody.safeParse(wanted).data ?? {};
+    sendJson(response, 200, {
+      ...change,
+      ...(crop === undefined ? {} : { wishKg: wishNow(crop) }),
+      ...(planting === undefined ? {} : { count: rootsNow(planting) }),
+    });
   }
 
   function wishNow(id: string): number | null {
     return store.read().garden?.crops.find((crop) => crop.id === id)?.wishKg ?? null;
+  }
+
+  function rootsNow(id: string): number | null {
+    return store.read().garden?.plantings.find((planting) => planting.id === id)?.count ?? null;
   }
 
   async function answerWish(
@@ -166,21 +184,99 @@ export function gardenApi({ store, health }: ApiOptions): GardenApi {
       sendNothing(response);
       return;
     }
+    write(response, () =>
+      store.change([{ do: 'change', list: 'crops', id: crop.id, fields: { wishKg: kg } }], {
+        ...onSite(visitor),
+        summary: wishSummary(crop.name, kg),
+      }),
+    );
+  }
+
+  async function answerRoots(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+    part: string,
+  ): Promise<void> {
+    if (!mayChange(request.headers, visitor)) {
+      sendJson(response, 403, { error: 'forbidden' });
+      return;
+    }
+    const body = await readBody(request);
+    if (body === null) {
+      sendJson(response, 413, { error: 'too_large' });
+      return;
+    }
+    const wanted = rootsBody.safeParse(jsonOf(body));
+    if (!wanted.success) {
+      // One root more than any planting may have is what „+“ asks for at the most of them.
+      const isTooMany = wanted.error.issues.every(({ code }) => code === 'too_big');
+      sendJson(response, 400, { error: 'bad_request', ...(isTooMany ? { text: NO_PLACE } : {}) });
+      return;
+    }
+    const { count } = wanted.data;
+    try {
+      write(response, () =>
+        store.changeFrom(({ garden, ticks }) => {
+          const planting = plantingIn(garden, part);
+          const { id, count: before } = planting;
+          if (count === before) {
+            throw new StoreError('no_change', `The planting ${id} has ${count} roots already.`);
+          }
+          const seedlingsSown = ticks.some(({ work }) => work === `${id}:sow_seedlings`);
+          const fields = withRoots(planting, count, seedlingsSown);
+          if (fields === null) {
+            throw new StoreError('breaks_rules', `The planting ${id} has no place for ${count}.`);
+          }
+          return {
+            ops: [{ do: 'change', list: 'plantings', id, fields }],
+            summary: `${plantingWords(garden, planting)}: ${count} вместо ${before} бр.`,
+          };
+        }, onSite(visitor)),
+      );
+    } catch (error) {
+      if (error instanceof StoreError && error.code === 'breaks_rules') {
+        sendJson(response, 409, { error: 'no_place', text: NO_PLACE, later: [] });
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  function answerRemoval(
+    request: IncomingMessage,
+    response: ServerResponse,
+    visitor: Visitor,
+    part: string,
+  ): void {
+    if (!mayChange(request.headers, visitor)) {
+      sendJson(response, 403, { error: 'forbidden' });
+      return;
+    }
+    write(response, () =>
+      store.changeFrom(({ garden }) => {
+        const planting = plantingIn(garden, part);
+        return {
+          ops: [{ do: 'remove', list: 'plantings', id: planting.id }],
+          summary: `${plantingWords(garden, planting)}: махнато от плана.`,
+        };
+      }, onSite(visitor)),
+    );
+  }
+
+  // Answers with the change once it is written. What the rules of the garden refuse is thrown.
+  function write(response: ServerResponse, work: () => ChangeResult): void {
     let change: Change;
     try {
-      const { login, name } = visitor;
-      ({ change } = store.change(
-        [{ do: 'change', list: 'crops', id: crop.id, fields: { wishKg: kg } }],
-        { who: { login, name }, via: 'site', summary: wishSummary(crop.name, kg) },
-      ));
+      ({ change } = work());
     } catch (error) {
-      // Another process may have written since the garden was read.
       const code = error instanceof StoreError ? error.code : null;
       if (code === 'no_change') {
         sendNothing(response);
-      } else if (code === 'no_garden') {
+      } else if (code === 'no_garden' || code === 'not_found') {
         sendJson(response, 404, { error: code });
       } else if (code === 'invalid_operation') {
+        // Another process has taken the thing away since the garden was read.
         sendJson(response, 404, { error: 'not_found' });
       } else {
         throw error;
@@ -271,6 +367,24 @@ function wishSummary(crop: string, kg: number | null): string {
   const number = new Intl.NumberFormat('bg', { maximumFractionDigits: 2 }).format(kg);
   return `${crop}: искаме ${number.replace(/\s/g, ' ')} кг.`;
 }
+
+function plantingIn(garden: Garden, part: string): Planting {
+  const wanted = decoded(part);
+  const planting = garden.plantings.find(({ id }) => id === wanted);
+  if (planting === undefined) {
+    throw new StoreError('not_found', `There is no planting ${part}.`);
+  }
+  return planting;
+}
+
+// „Домат Ранна зора, Оранжерия запад“. The rules of the garden see to it that all of them are there.
+function plantingWords({ crops, varieties, beds }: Garden, { variety, bed }: Planting): string {
+  const sort = varieties.find(({ id }) => id === variety);
+  const crop = crops.find(({ id }) => id === sort?.crop);
+  return `${crop?.name} ${sort?.name}, ${beds.find(({ id }) => id === bed)?.name}`;
+}
+
+const onSite = ({ login, name }: Visitor): Actor => ({ who: { login, name }, via: 'site' });
 
 function sendRefusal(response: ServerResponse, error: unknown): void {
   if (error instanceof StoreError) {

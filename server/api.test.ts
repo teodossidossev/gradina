@@ -10,9 +10,10 @@ import {
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, test, type TestContext } from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import type { Garden } from '../shared/garden.ts';
+import type { Garden, Planting } from '../shared/garden.ts';
 import type { Tick } from '../shared/works.ts';
 import { nightlyCopies, type Copies } from './copies.ts';
 import { siteServer } from './http.ts';
@@ -123,6 +124,50 @@ const wish = (crop: string, body: unknown, headers: OutgoingHttpHeaders = {}) =>
   ask('PUT', `/api/crops/${crop}/wish`, { ...JSON_BODY, ...headers }, JSON.stringify(body));
 
 const wishOf = (id: string) => store.read().garden?.crops.find((crop) => crop.id === id)?.wishKg;
+
+const roots = (planting: string, body: unknown, headers: OutgoingHttpHeaders = {}) =>
+  ask(
+    'PUT',
+    `/api/plantings/${planting}/count`,
+    { ...JSON_BODY, ...headers },
+    JSON.stringify(body),
+  );
+
+const removal = (planting: string, headers: OutgoingHttpHeaders = {}) =>
+  ask('DELETE', `/api/plantings/${planting}`, { ...JSON_BODY, ...headers });
+
+const plantingOf = (id: string) => store.read().garden?.plantings.find((one) => one.id === id);
+
+const changeElsewhere = (id: string, fields: Partial<Omit<Planting, 'id'>>) =>
+  other.change([{ do: 'change', list: 'plantings', id, fields }], {
+    who: WHO,
+    via: 'mcp',
+    summary: 'Друго засаждане.',
+  });
+
+type ChangeFrom = Parameters<Store['changeFrom']>;
+
+// Another process writes once, as late as it can: after the site has read the garden, or else before
+// the site takes the lock.
+function atTheLastMoment(context: TestContext, write: () => void): void {
+  let isWritten = false;
+  const writeOnce = () => {
+    if (!isWritten) {
+      isWritten = true;
+      write();
+    }
+  };
+  const { read, changeFrom } = store;
+  context.mock.method(store, 'read', () => {
+    const before = read.call(store);
+    writeOnce();
+    return before;
+  });
+  context.mock.method(store, 'changeFrom', (...args: ChangeFrom) => {
+    writeOnce();
+    return changeFrom.apply(store, args);
+  });
+}
 
 const ticks = async () => ((await ask('GET', '/api/garden')).body as { ticks: Tick[] }).ticks;
 
@@ -582,6 +627,322 @@ test('only an owner on the own page may write a wish', async () => {
   for (const [name, headers] of refused) {
     const answer = await statusAndError(wish('tomato', { kg: 45 }, headers));
     assert.deepEqual(answer, [403, 'forbidden'], name);
+  }
+  assert.equal(store.read().version, 1);
+});
+
+test('other roots of a planting change its harvest and seedlings too, and an undo gives all back', async () => {
+  importSample();
+  const page = { ...OWNER, origin: `https://${TAILNET}` };
+  const { status, headers, body } = await roots('early-tomatoes', { count: 9 }, page);
+  assert.equal(status, 200);
+  assert.equal(headers['cache-control'], 'no-store');
+  assert.deepEqual(body, {
+    number: 2,
+    at: (body as { at: string }).at,
+    who: { login: 'owner@example.com', name: 'Име' },
+    via: 'site',
+    summary: 'Домат Ранна зора, Оранжерия запад: 9 вместо 10 бр.',
+    undoes: null,
+    undone: null,
+  });
+  assert.deepEqual(plantingOf('early-tomatoes'), {
+    ...SAMPLE.plantings.find(({ id }) => id === 'early-tomatoes'),
+    count: 9,
+    yieldKg: 27,
+    seedlings: { sow: '2027-02-10', count: 13 },
+  });
+
+  const undone = await undo(2, page, '{"planting":"early-tomatoes"}');
+  assert.equal(undone.status, 200);
+  assert.deepEqual(undone.body, { ...store.changes(1)[0], count: 10 });
+  assert.deepEqual(store.read().garden, SAMPLE);
+});
+
+test('seedlings stay as many as they are only when their own sowing is ticked', async () => {
+  importSample();
+  for (const work of ['early-tomatoes:plant', 'late-tomatoes:sow_seedlings']) {
+    store.tick(work, '2027-02-11', WHO);
+  }
+  await roots('early-tomatoes', { count: 9 });
+  assert.equal(plantingOf('early-tomatoes')?.seedlings?.count, 13);
+  await undo(2);
+  store.tick('early-tomatoes:sow_seedlings', '2027-02-11', WHO);
+  await roots('early-tomatoes', { count: 9 });
+  const { yieldKg, seedlings } = plantingOf('early-tomatoes')!;
+  assert.deepEqual([yieldKg, seedlings?.count], [27, 14]);
+});
+
+test('other roots are counted from the planting as the last change left it', async () => {
+  importSample();
+  await roots('early-tomatoes', { count: 9 }, OWNER);
+  await roots('early-tomatoes', { count: 8 });
+  const { yieldKg, seedlings } = plantingOf('early-tomatoes')!;
+  assert.deepEqual([yieldKg, seedlings?.count], [24, 12]);
+  // The other owner has written the 9, which this page may not know.
+  const { body } = await undo(3, {}, '{"planting":"early-tomatoes"}');
+  assert.equal((body as { count: unknown }).count, 9);
+});
+
+test('a harvest is stored without rounding, and none is made up', async () => {
+  importSample();
+  assert.equal((await roots('onions', { count: 81 })).status, 200);
+  const { yieldKg, seedlings } = plantingOf('onions')!;
+  assert.deepEqual([yieldKg, seedlings], [9.1125, null]);
+
+  changeElsewhere('peppers', { yieldKg: null });
+  assert.equal((await roots('peppers', { count: 11 })).status, 200);
+  assert.equal(plantingOf('peppers')?.yieldKg, null);
+});
+
+test('a root without a place is refused with its words, and nothing is written', async () => {
+  importSample();
+  const refusal = { error: 'no_place', text: 'Тук няма място за още един корен.', later: [] };
+  for (const [planting, count] of [
+    ['onions', 85],
+    ['onions', 10_000],
+    ['early-tomatoes', 11],
+    // On a ring.
+    ['thyme', 7],
+  ] as const) {
+    const { status, body } = await roots(planting, { count });
+    assert.deepEqual([status, body], [409, refusal], planting);
+  }
+  assert.deepEqual([store.read().version, store.read().garden], [1, SAMPLE]);
+  assert.equal((await roots('onions', { count: 84 })).status, 200);
+});
+
+test('a root that the rules of the garden refuse has no place either', async () => {
+  importSample();
+  // One more row, a little south of the bed, which has no plant yet.
+  const { layout } = plantingOf('peppers')!;
+  const fields = { layout: { ...layout, rows: 5, rowGap: 46 } } as Pick<Planting, 'layout'>;
+  changeElsewhere('peppers', fields);
+  const { status, body } = await roots('peppers', { count: 13 });
+  assert.equal(status, 409);
+  assert.equal((body as { text: string }).text, 'Тук няма място за още един корен.');
+  assert.equal(store.read().version, 2);
+});
+
+test('the roots that a planting has already make no change', async () => {
+  importSample();
+  const { status, body } = await roots('thyme', { count: 6 });
+  assert.deepEqual([status, body], [204, '']);
+  assert.equal(store.read().version, 1);
+});
+
+test('a planting is taken away, and an undo brings it back in its place', async () => {
+  importSample();
+  const page = { ...OWNER, origin: `https://${TAILNET}` };
+  const { status, headers, body } = await removal('middle-tomato', page);
+  assert.equal(status, 200);
+  assert.equal(headers['cache-control'], 'no-store');
+  assert.deepEqual(body, {
+    number: 2,
+    at: (body as { at: string }).at,
+    who: { login: 'owner@example.com', name: 'Име' },
+    via: 'site',
+    summary: 'Домат Есенна жарава, Кръгла леха запад: махнато от плана.',
+    undoes: null,
+    undone: null,
+  });
+  assert.equal(plantingOf('middle-tomato'), undefined);
+
+  const undone = await undo(2, page, '{"crop":"tomato"}');
+  assert.equal(undone.status, 200);
+  assert.deepEqual(undone.body, { ...store.changes(1)[0], wishKg: 60 });
+  assert.deepEqual(store.read().garden, SAMPLE);
+});
+
+test('an undo tells of a planting that is not there that it has no roots', async () => {
+  importSample();
+  await removal('thyme');
+  await roots('peppers', { count: 11 });
+  const { body } = await undo(3, {}, '{"planting":"thyme"}');
+  assert.equal((body as { count: unknown }).count, null);
+});
+
+test('a planting that is not there is not found, and neither is one without a garden', async (t) => {
+  const answers = async (planting: string) => [
+    await statusAndError(roots(planting, { count: 5 })),
+    await statusAndError(removal(planting)),
+  ];
+  const both = (error: string) => [
+    [404, error],
+    [404, error],
+  ];
+  assert.deepEqual(await answers('thyme'), both('no_garden'));
+  importSample();
+  // The last two cannot be decoded.
+  for (const planting of ['none', 'tomato', '%', 'thyme%ff']) {
+    assert.deepEqual(await answers(planting), both('not_found'), planting);
+  }
+  for (const [method, path] of [
+    ['GET', '/api/plantings/thyme/count'],
+    ['DELETE', '/api/plantings/thyme/count'],
+    ['PUT', '/api/plantings/thyme'],
+    ['DELETE', '/api/plantings'],
+  ] as const) {
+    const answer = ask(method, path, JSON_BODY);
+    assert.deepEqual(await statusAndError(answer), [404, 'not_found'], `${method} ${path}`);
+  }
+  assert.equal(store.read().version, 1);
+
+  const takeAway = () => {
+    const by = { who: WHO, via: 'mcp', summary: 'Без мащерка.' } as const;
+    other.change([{ do: 'remove', list: 'plantings', id: 'thyme' }], by);
+  };
+  atTheLastMoment(t, takeAway);
+  assert.deepEqual(await statusAndError(roots('thyme', { count: 5 })), [404, 'not_found']);
+  other.undo(2, { who: WHO, via: 'mcp' });
+  atTheLastMoment(t, takeAway);
+  assert.deepEqual(await statusAndError(removal('thyme')), [404, 'not_found']);
+  assert.equal(other.read().version, 4);
+});
+
+test('other roots find no garden when another process takes it away in the last moment', async (t) => {
+  importSample();
+  atTheLastMoment(t, () => other.undo(1, { who: WHO, via: 'mcp' }));
+  assert.deepEqual(await statusAndError(roots('thyme', { count: 5 })), [404, 'no_garden']);
+});
+
+test('other roots are counted from what another process writes in the last moment', async (t) => {
+  importSample();
+  const early = SAMPLE.plantings.find(({ id }) => id === 'early-tomatoes')!;
+  const seedlings = { sow: '2027-02-12', count: 20 };
+  atTheLastMoment(t, () => changeElsewhere('early-tomatoes', { count: 8, yieldKg: 32, seedlings }));
+  const { status, body } = await roots('early-tomatoes', { count: 9 });
+  assert.equal(status, 200);
+  assert.equal(
+    (body as { summary: string }).summary,
+    'Домат Ранна зора, Оранжерия запад: 9 вместо 8 бр.',
+  );
+  assert.deepEqual(plantingOf('early-tomatoes'), {
+    ...early,
+    count: 9,
+    yieldKg: 36,
+    seedlings: { ...seedlings, count: 21 },
+  });
+  assert.equal((await undo(3)).status, 200);
+  assert.equal(plantingOf('early-tomatoes')?.yieldKg, 32);
+});
+
+test('seedlings stay when another process ticks their sowing in the last moment', async (t) => {
+  importSample();
+  atTheLastMoment(t, () => other.tick('early-tomatoes:sow_seedlings', '2027-02-11', WHO));
+  assert.equal((await roots('early-tomatoes', { count: 9 })).status, 200);
+  const { yieldKg, seedlings } = plantingOf('early-tomatoes')!;
+  assert.deepEqual([yieldKg, seedlings?.count], [27, 14]);
+});
+
+test('roots that another process writes in the last moment make no second change', async (t) => {
+  importSample();
+  atTheLastMoment(t, () => changeElsewhere('early-tomatoes', { count: 9, yieldKg: 25 }));
+  assert.equal((await roots('early-tomatoes', { count: 9 })).status, 204);
+  assert.deepEqual([other.read().version, plantingOf('early-tomatoes')?.yieldKg], [2, 25]);
+});
+
+for (const [what, fields, summary] of [
+  ['bed', { bed: 'round-east' }, 'Домат Есенна жарава, Кръгла леха изток: махнато от плана.'],
+  ['variety', { variety: 'tomato-dawn' }, 'Домат Ранна зора, Кръгла леха запад: махнато от плана.'],
+] as const) {
+  test(`a removal tells the ${what} that another process gives the planting in the last moment`, async (t) => {
+    importSample();
+    atTheLastMoment(t, () => changeElsewhere('middle-tomato', fields));
+    const { status, body } = await removal('middle-tomato');
+    assert.equal(status, 200);
+    assert.equal((body as { summary: string }).summary, summary);
+    // The first number is the import, and the second is what the other process wrote.
+    const [saved] = store.changes(1);
+    assert.deepEqual([saved?.number, saved?.summary], [3, summary]);
+    assert.equal(plantingOf('middle-tomato'), undefined);
+  });
+}
+
+test('a removal finds no garden when another process takes it away in the last moment', async (t) => {
+  importSample();
+  atTheLastMoment(t, () => other.undo(1, { who: WHO, via: 'mcp' }));
+  assert.deepEqual(await statusAndError(removal('thyme')), [404, 'no_garden']);
+});
+
+test('no other process writes while other roots are counted or a removal is told', async (t) => {
+  importSample();
+  // The stores of these tests would wait for the lock.
+  const impatient = new DatabaseSync(join(folder, 'garden.sqlite'), { timeout: 0 });
+  t.after(() => impatient.close());
+  const { changeFrom } = store;
+  const planned = t.mock.method(store, 'changeFrom', (...args: ChangeFrom) => {
+    const [plan, by] = args;
+    const planAndTry: typeof plan = (now) => {
+      const result = plan(now);
+      assert.throws(() => impatient.exec('BEGIN IMMEDIATE'), /locked/);
+      return result;
+    };
+    return changeFrom.call(store, planAndTry, by);
+  });
+  assert.equal((await roots('early-tomatoes', { count: 9 })).status, 200);
+  assert.equal(planned.mock.callCount(), 1);
+  assert.equal((await removal('early-tomatoes')).status, 200);
+  assert.equal(planned.mock.callCount(), 2);
+});
+
+test('a root above the most that a planting may have is a bad request with the words of no place', async () => {
+  importSample();
+  const text = 'Тук няма място за още един корен.';
+  const { status, body } = await roots('onions', { count: 10_001 });
+  assert.deepEqual([status, body], [400, { error: 'bad_request', text }]);
+  // These are no number of roots at all, so more place would not help.
+  for (const count of ['0', '1.5', '10000.0000001', '10001.5', '"10001"']) {
+    const answer = await ask('PUT', '/api/plantings/onions/count', JSON_BODY, `{"count":${count}}`);
+    assert.deepEqual([answer.status, answer.body], [400, { error: 'bad_request' }], count);
+  }
+  assert.equal(store.read().version, 1);
+});
+
+test('roots with a body of another form or outside the limits are refused', async () => {
+  importSample();
+  for (const body of [
+    '',
+    '{"count":',
+    'null',
+    '[]',
+    '9',
+    '{}',
+    '{"count":null}',
+    '{"count":"9"}',
+    '{"count":9,"yieldKg":27}',
+    '{"count":0}',
+    '{"count":-1}',
+    '{"count":1.5}',
+    '{"count":0.9999999}',
+    '{"count":9.0000001}',
+    '{"count":10000.0000001}',
+    '{"count":10001}',
+    '{"count":1e999}',
+  ]) {
+    const answer = ask('PUT', '/api/plantings/onions/count', JSON_BODY, body);
+    assert.deepEqual(await statusAndError(answer), [400, 'bad_request'], body);
+  }
+  const large = roots('onions', { count: 'x'.repeat(2_000_000) });
+  assert.deepEqual(await statusAndError(large), [413, 'too_large']);
+  assert.equal(store.read().version, 1);
+  assert.equal((await roots('onions', { count: 1 })).status, 200);
+});
+
+test('only an owner on the own page may change the roots or take a planting away', async () => {
+  importSample();
+  const page = { origin: `https://${TAILNET}` };
+  const refused: [string, OutgoingHttpHeaders][] = [
+    ['another login', { ...GUEST, ...page }],
+    ['a foreign origin', { ...OWNER, origin: 'https://evil.example' }],
+    ['a foreign origin on this computer', { origin: 'http://localhost:4000' }],
+    ['a form', { ...OWNER, ...page, 'content-type': 'text/plain' }],
+  ];
+  for (const [name, headers] of refused) {
+    const refusal = [403, 'forbidden'];
+    const answer = await statusAndError(roots('early-tomatoes', { count: 9 }, headers));
+    assert.deepEqual(answer, refusal, name);
+    assert.deepEqual(await statusAndError(removal('early-tomatoes', headers)), refusal, name);
   }
   assert.equal(store.read().version, 1);
 });

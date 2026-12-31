@@ -99,8 +99,44 @@
             <ul class="plantings" [id]="'plantings-' + row.id">
               @for (one of row.plantings; track one.id) {
                 <li class="planting">
-                  <h3>{{ one.variety }}, {{ one.bed }}</h3>
-                  <p class="roots">{{ one.amount }}</p>
+                  <h3>{{ one.name }}</h3>
+                  @if (one.edit?.roots; as roots) {
+                    <div class="roots" tabindex="-1">
+                      <!-- One button for both, so that the keyboard stays on it at the last root. -->
+                      <button
+                        type="button"
+                        [attr.aria-label]="
+                          (roots.count === 1 ? 'Махни ' : 'Един корен по-малко, ') + one.name
+                        "
+                        (click)="takeRoot(one.id, row.id, $event)"
+                      >
+                        {{ roots.count === 1 ? 'Махни' : '−' }}
+                      </button>
+                      <span class="count">{{ roots.count }}</span>
+                      <button
+                        type="button"
+                        [attr.aria-label]="'Един корен повече, ' + one.name"
+                        (click)="addRoot(one.id)"
+                      >
+                        +
+                      </button>
+                      <span>{{ roots.rest }}</span>
+                      @if (roots.canUndo) {
+                        <button type="button" class="link" (click)="undoRoots($event)">
+                          Върни
+                        </button>
+                      }
+                    </div>
+                  } @else {
+                    <p class="roots">{{ one.edit?.amount ?? one.amount }}</p>
+                  }
+                  @if (one.edit; as edit) {
+                    <div class="words" aria-live="polite">
+                      @if (edit.words) {
+                        <p>{{ edit.words }}</p>
+                      }
+                    </div>
+                  }
                   <p>{{ one.season }}</p>
                 </li>
               }

@@ -42,6 +42,12 @@ export type Operation =
     }[List]
   | { do: 'garden'; fields: Partial<Pick<Garden, 'name' | 'area' | 'frost'>> };
 
+// What to do with a garden, from what it is now.
+export type Plan = (now: { garden: Garden; ticks: Tick[] }) => {
+  ops: Operation[];
+  summary: string;
+};
+
 export interface TrialResult {
   // How many things the change records: those that are different, or all of them for a change of the
   // whole garden. The name, the area and the frost days are one thing.
@@ -60,6 +66,9 @@ export interface Store {
   read(): { garden: Garden | null; version: number; ticks: Tick[] };
   // All of the operations or none of them.
   change(ops: Operation[], by: Actor & { summary: string }): ChangeResult;
+  // As `change`, for operations that follow from what the garden is. `plan` gets it as `read` tells it,
+  // and no other process writes between the two. When `plan` throws, nothing is written.
+  changeFrom(plan: Plan, by: Actor): ChangeResult;
   // What `change` would answer, or its refusal, without writing anything.
   try(ops: Operation[]): TrialResult;
   undo(number: number, by: Actor): ChangeResult;
@@ -310,6 +319,17 @@ class SqliteStore implements Store {
     return this.#write(() => this.#changed(ops, by));
   }
 
+  changeFrom(plan: Plan, { who, via }: Actor): ChangeResult {
+    return this.#write(() => {
+      const garden = gardenOf(this.#things());
+      if (garden === null) {
+        throw noGarden();
+      }
+      const { ops, summary } = plan({ garden, ticks: this.#ticksOf(garden) });
+      return this.#changed(ops, { who, via, summary });
+    });
+  }
+
   try(ops: Operation[]): TrialResult {
     // Nobody ever reads who made it, because the rollback leaves nothing of it.
     const by = { who: { login: null, name: '' }, via: 'mcp', summary: '' } as const;
@@ -478,7 +498,7 @@ class SqliteStore implements Store {
     const before = this.#things();
     const garden = gardenOf(before);
     if (garden === null) {
-      throw new StoreError('no_garden', 'There is no garden yet.');
+      throw noGarden();
     }
     const wanted = this.#applied(before, ops);
     // Checked as given too, because JSON turns a NaN into a null that the schema allows.
@@ -706,6 +726,8 @@ function checkChange(before: Garden | null, after: Garden | null): Finding[] {
   const known = before === null ? [] : checkGarden(before).remarks;
   return remarks.filter((remark) => !known.some((one) => isDeepStrictEqual(one, remark)));
 }
+
+const noGarden = (): StoreError => new StoreError('no_garden', 'There is no garden yet.');
 
 const invalidOperation = (errors: Finding[]): StoreError =>
   new StoreError('invalid_operation', 'An operation cannot be done.', { errors });

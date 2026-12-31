@@ -15,8 +15,14 @@ const garden = sample as Garden;
 const NOT_SAVED = 'Не се записа. Опитай пак.';
 const NOT_UNDONE = 'Не се върна. Опитай пак.';
 
+const NO_PLACE = 'Тук няма място за още един корен.';
+
+// By the id of a crop or of a planting.
+type Amounts = Record<string, number | null>;
+
 const failures: [string, (request: TestRequest) => void][] = [
   ['does not reach the server', (request) => request.error(new ProgressEvent('error'))],
+  ['is a bad one', (request) => refuse(request, 400, { error: 'bad_request' })],
   ['is not found', (request) => refuse(request, 404, { error: 'not_found' })],
   ['breaks the server', (request) => refuse(request, 500, { error: 'internal' })],
   ['has no answer for 15 seconds', () => vi.advanceTimersByTime(15_000)],
@@ -51,18 +57,22 @@ describe('GardenChanges', () => {
     vi.useRealTimers();
   });
 
-  // The garden as the server has it at this version, with these wishes in the place of its own.
-  function answerGarden(version: number, wishes: Record<string, number | null> = {}): void {
+  // The garden as the server has it at this version, with these wishes and roots in the place of its
+  // own. A planting whose roots are null is not there.
+  function answerGarden(version: number, wishes: Amounts = {}, roots: Amounts = {}): void {
     const crops = garden.crops.map((crop) =>
       crop.id in wishes ? { ...crop, wishKg: wishes[crop.id] } : crop,
     );
-    http.expectOne('/api/garden').flush({ garden: { ...garden, crops }, version });
+    const plantings = garden.plantings
+      .map((one) => ({ ...one, count: one.id in roots ? roots[one.id] : one.count }))
+      .filter(({ count }) => count !== null);
+    http.expectOne('/api/garden').flush({ garden: { ...garden, crops, plantings }, version });
   }
 
   const change = (): void => void line.dispatchEvent(new Event('change'));
-  const readAt = (version: number, wishes?: Record<string, number | null>): void => {
+  const readAt = (version: number, wishes?: Amounts, roots?: Amounts): void => {
     change();
-    answerGarden(version, wishes);
+    answerGarden(version, wishes, roots);
   };
 
   const wishFor = (crop: string): TestRequest =>
@@ -665,6 +675,271 @@ describe('GardenChanges', () => {
         answerGarden(3, { tomato: 50 });
         expect(tomato()).toEqual({ kg: 50, words: null, canUndo: false });
       });
+    });
+  });
+
+  const rootsFor = (planting: string): TestRequest =>
+    http.expectOne({ method: 'PUT', url: `/api/plantings/${planting}/count` });
+  const saveRoots = (planting: string, count: number, number: number): void => {
+    changes.setRoots(planting, count);
+    rootsFor(planting).flush({ number });
+  };
+
+  describe('the roots of a planting', () => {
+    const early = () => ({
+      roots: changes.rootsOf('early-tomatoes'),
+      words: changes.wordsOfPlanting('early-tomatoes'),
+      canUndo: changes.undoablePlanting() === 'early-tomatoes',
+    });
+
+    it('show at once, stay until a reading has them, and can be undone', () => {
+      expect(early()).toEqual({ roots: 10, words: null, canUndo: false });
+      changes.setRoots('early-tomatoes', 9);
+      expect(early()).toEqual({ roots: 9, words: null, canUndo: false });
+      const request = rootsFor('early-tomatoes');
+      expect(request.request.body).toEqual({ count: 9 });
+      request.flush({ number: 2 });
+      expect(early()).toEqual({ roots: 9, words: null, canUndo: true });
+      expect(changes.undoable()).toBeNull();
+      readAt(1);
+      expect(early().roots).toBe(9);
+      readAt(3, {}, { 'early-tomatoes': 5 });
+      expect(early().roots).toBe(5);
+    });
+
+    it('go to the server one after the other, and an undo takes the last one back', () => {
+      for (const count of [9, 8, 7]) {
+        changes.setRoots('early-tomatoes', count);
+      }
+      for (const [count, number] of [
+        [9, 2],
+        [8, 3],
+        [7, 4],
+      ] as const) {
+        expect(early()).toEqual({ roots: 7, words: null, canUndo: false });
+        const request = rootsFor('early-tomatoes');
+        expect(request.request.body).toEqual({ count });
+        request.flush({ number });
+      }
+      changes.undo();
+      expect(early()).toEqual({ roots: 7, words: null, canUndo: false });
+      const request = undoOf(4);
+      expect(request.request.body).toEqual({ planting: 'early-tomatoes' });
+      request.flush({ number: 5, count: 8 });
+      expect(early()).toEqual({ roots: 8, words: null, canUndo: false });
+      readAt(4, {}, { 'early-tomatoes': 7 });
+      expect(early().roots).toBe(8);
+    });
+
+    it('share one queue and one undo with the wishes', () => {
+      changes.setWish('tomato', 45);
+      changes.setRoots('early-tomatoes', 9);
+      changes.setWish('lettuce', 20);
+      http.expectNone('/api/plantings/early-tomatoes/count');
+      wishFor('tomato').flush({ number: 2 });
+      http.expectNone('/api/crops/lettuce/wish');
+      expect(changes.undoable()).toBeNull();
+      rootsFor('early-tomatoes').flush({ number: 3 });
+      expect(changes.undoablePlanting()).toBeNull();
+      wishFor('lettuce').flush({ number: 4 });
+      expect(changes.undoable()).toBe('lettuce');
+      expect(changes.undoablePlanting()).toBeNull();
+      expect([tomato().kg, early().roots]).toEqual([45, 9]);
+    });
+
+    it('go back with the words of the server when there is no place', () => {
+      saveRoots('peppers', 11, 2);
+      changes.setRoots('early-tomatoes', 11);
+      expect(early().roots).toBe(11);
+      refuse(rootsFor('early-tomatoes'), 409, { error: 'no_place', text: NO_PLACE, later: [] });
+      expect(early()).toEqual({ roots: 10, words: NO_PLACE, canUndo: false });
+      expect(changes.undoablePlanting()).toBe('peppers');
+      answerGarden(2, {}, { peppers: 11 });
+      expect(early()).toEqual({ roots: 10, words: NO_PLACE, canUndo: false });
+
+      saveRoots('early-tomatoes', 9, 3);
+      expect(early()).toEqual({ roots: 9, words: null, canUndo: true });
+    });
+
+    it('leave the undo of the change before them when they were refused and somebody else has them', () => {
+      saveRoots('peppers', 11, 2);
+      changes.setRoots('onions', 85);
+      refuse(rootsFor('onions'), 409, { error: 'no_place', text: NO_PLACE, later: [] });
+      // Another owner has made room in the meantime.
+      answerGarden(4, {}, { peppers: 11, onions: 85 });
+      expect(changes.wordsOfPlanting('onions')).toBeNull();
+      expect(changes.undoablePlanting()).toBe('peppers');
+    });
+
+    it.each(failures)('go back and say so when the request %s', (_, fail) => {
+      changes.setRoots('early-tomatoes', 9);
+      fail(rootsFor('early-tomatoes'));
+      expect(early()).toEqual({ roots: 10, words: NOT_SAVED, canUndo: false });
+      answerGarden(1);
+      expect(early()).toEqual({ roots: 10, words: NOT_SAVED, canUndo: false });
+      readAt(2, {}, { 'early-tomatoes': 9 });
+      expect(early()).toEqual({ roots: 9, words: null, canUndo: false });
+    });
+
+    it('stay when their undo fails, and can be tried again', () => {
+      saveRoots('early-tomatoes', 9, 2);
+      changes.undo();
+      lose(undoOf(2));
+      expect(early()).toEqual({ roots: 9, words: NOT_UNDONE, canUndo: true });
+      expect(changes.wordsOf('tomato')).toBeNull();
+      changes.undo();
+      undoOf(2).flush({ number: 3, count: 10 });
+      expect(early()).toEqual({ roots: 10, words: null, canUndo: false });
+    });
+  });
+
+  describe('a crop and a planting with the same id', () => {
+    const thyme = () => ({
+      kg: changes.wishOf('thyme'),
+      ofCrop: changes.wordsOf('thyme'),
+      roots: changes.rootsOf('thyme'),
+      ofPlanting: changes.wordsOfPlanting('thyme'),
+    });
+    beforeEach(() => {
+      changes.setWish('thyme', 2);
+      changes.setRoots('thyme', 5);
+    });
+
+    it('each keep their own number and their own undo', () => {
+      const both = { kg: 2, ofCrop: null, roots: 5, ofPlanting: null };
+      expect(thyme()).toEqual(both);
+      wishFor('thyme').flush({ number: 2 });
+      expect(thyme()).toEqual(both);
+      rootsFor('thyme').flush({ number: 3 });
+      expect(thyme()).toEqual(both);
+      expect([changes.undoable(), changes.undoablePlanting()]).toEqual([null, 'thyme']);
+      changes.undo();
+      undoOf(3).flush({ number: 4, count: 6 });
+      expect(thyme()).toEqual({ ...both, roots: 6 });
+    });
+
+    it('leave each other alone when the wish fails', () => {
+      lose(wishFor('thyme'));
+      expect(thyme()).toEqual({ kg: null, ofCrop: NOT_SAVED, roots: 5, ofPlanting: null });
+      answerGarden(1);
+      rootsFor('thyme').flush({ number: 2 });
+      expect(thyme()).toEqual({ kg: null, ofCrop: NOT_SAVED, roots: 5, ofPlanting: null });
+    });
+
+    it('leave each other alone when the roots fail', () => {
+      wishFor('thyme').flush({ number: 2 });
+      lose(rootsFor('thyme'));
+      expect(thyme()).toEqual({ kg: 2, ofCrop: null, roots: 6, ofPlanting: NOT_SAVED });
+      answerGarden(2, { thyme: 2 });
+      expect(thyme()).toEqual({ kg: 2, ofCrop: null, roots: 6, ofPlanting: NOT_SAVED });
+      expect(changes.undoable()).toBe('thyme');
+    });
+  });
+
+  describe('a planting that is taken away', () => {
+    const middle = () => ({
+      roots: changes.rootsOf('middle-tomato'),
+      words: changes.wordsOfPlanting('middle-tomato'),
+    });
+    const gone = { 'middle-tomato': null };
+    const removalOf = (planting: string): TestRequest =>
+      http.expectOne({ method: 'DELETE', url: `/api/plantings/${planting}` });
+    const takeAway = (number: number): void => {
+      changes.removePlanting('middle-tomato', 'tomato');
+      removalOf('middle-tomato').flush({ number });
+    };
+
+    it('has no roots at once, and is undone at its crop', () => {
+      changes.removePlanting('middle-tomato', 'tomato');
+      expect(middle()).toEqual({ roots: null, words: null });
+      const { request } = removalOf('middle-tomato');
+      expect(request.headers.get('Content-Type')).toBe('application/json');
+      expect(request.body).toBeNull();
+    });
+
+    it('stays away until a reading brings it back after the undo', () => {
+      takeAway(2);
+      expect([changes.undoable(), changes.undoablePlanting()]).toEqual(['tomato', null]);
+      readAt(1);
+      expect(middle().roots).toBeNull();
+      readAt(2, {}, gone);
+      expect(changes.undoable()).toBe('tomato');
+
+      changes.undo();
+      expect(changes.undoable()).toBeNull();
+      const request = undoOf(2);
+      expect(request.request.body).toEqual({ crop: 'tomato' });
+      request.flush({ number: 3, wishKg: 60 });
+      expect(tomato()).toEqual({ kg: 60, words: null, canUndo: false });
+      readAt(3);
+      expect(middle()).toEqual({ roots: 1, words: null });
+    });
+
+    it('waits for the roots that were changed before it', () => {
+      changes.setRoots('late-tomatoes', 5);
+      changes.removePlanting('middle-tomato', 'tomato');
+      http.expectNone('/api/plantings/middle-tomato');
+      rootsFor('late-tomatoes').flush({ number: 2 });
+      removalOf('middle-tomato').flush({ number: 3 });
+      expect([changes.undoable(), changes.undoablePlanting()]).toEqual(['tomato', null]);
+    });
+
+    it.each(failures)('is there again and says so when the request %s', (_, fail) => {
+      changes.removePlanting('middle-tomato', 'tomato');
+      fail(removalOf('middle-tomato'));
+      expect(middle()).toEqual({ roots: 1, words: NOT_SAVED });
+      expect(tomato()).toEqual({ kg: 60, words: null, canUndo: false });
+      answerGarden(1);
+      expect(middle()).toEqual({ roots: 1, words: NOT_SAVED });
+      // It was written after all.
+      readAt(2, {}, gone);
+      expect(middle()).toEqual({ roots: null, words: null });
+    });
+
+    it('says at the crop that its undo failed, until a reading has it again', () => {
+      takeAway(2);
+      readAt(2, {}, gone);
+      changes.undo();
+      lose(undoOf(2));
+      expect(tomato()).toEqual({ kg: 60, words: NOT_UNDONE, canUndo: true });
+      expect(middle()).toEqual({ roots: null, words: null });
+      readAt(2, {}, gone);
+      expect(tomato().words).toBe(NOT_UNDONE);
+      readAt(3);
+      expect(tomato().words).toBeNull();
+      expect(middle().roots).toBe(1);
+    });
+
+    it('says at the crop why its undo is refused, also after a wish that was not saved', () => {
+      const text = 'Тази промяна вече е върната.';
+      takeAway(2);
+      changes.setWish('tomato', 45);
+      lose(wishFor('tomato'));
+      answerGarden(2, {}, gone);
+      expect(tomato()).toEqual({ kg: 60, words: NOT_SAVED, canUndo: true });
+      changes.undo();
+      expect(tomato().words).toBeNull();
+      refuse(undoOf(2), 409, { error: 'already_undone', text });
+      expect(tomato()).toEqual({ kg: 60, words: text, canUndo: false });
+    });
+
+    it('leaves no words of an older undo beside its own', () => {
+      save('tomato', 45, 2);
+      changes.undo();
+      lose(undoOf(2));
+      expect(tomato().words).toBe(NOT_UNDONE);
+      takeAway(3);
+      expect(tomato()).toEqual({ kg: 45, words: null, canUndo: true });
+    });
+
+    it('leaves the wish that waits for its answer on the row', () => {
+      takeAway(2);
+      changes.undo();
+      changes.setWish('tomato', 45);
+      undoOf(2).flush({ number: 3, wishKg: 60 });
+      expect(tomato()).toEqual({ kg: 45, words: null, canUndo: false });
+      wishFor('tomato').flush({ number: 4 });
+      expect(tomato()).toEqual({ kg: 45, words: null, canUndo: true });
     });
   });
 });

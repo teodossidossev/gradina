@@ -10,7 +10,7 @@ import {
   viewChildren,
 } from '@angular/core';
 import { cropsOfYear, harvestOf, yearsCounted, type CropOfYear } from '../../../shared/crops.ts';
-import type { Garden } from '../../../shared/garden.ts';
+import type { Garden, Planting } from '../../../shared/garden.ts';
 import { PageDay, sameDayIn, yearsOf } from '../garden/day-bar';
 import { GardenChanges } from '../garden/garden-changes';
 import { GardenData, remove, set } from '../garden/garden-data';
@@ -75,6 +75,10 @@ export class CropsPage {
       : rowsOf(garden, this.year(), wishOf).map((row) => ({
           ...row,
           field: isOwner ? this.fieldOf(row.id) : null,
+          plantings: row.plantings.map((one) => ({
+            ...one,
+            edit: isOwner ? this.editOf(one.planting) : null,
+          })),
         }));
   });
   // The ids of the crops whose plantings are shown.
@@ -133,6 +137,56 @@ export class CropsPage {
     this.changes.undo();
   }
 
+  // One root less, and the whole planting away at the last one.
+  protected takeRoot(planting: string, crop: string, event: Event): void {
+    const roots = this.changes.rootsOf(planting);
+    if (roots === null) {
+      return;
+    }
+    if (roots > 1) {
+      this.changes.setRoots(planting, roots - 1);
+      return;
+    }
+    // The buttons go away, and „Върни“ comes to the wish.
+    const row = (event.target as HTMLElement).closest('.crop');
+    row?.querySelector<HTMLElement>('.wish')?.focus();
+    this.changes.removePlanting(planting, crop);
+  }
+
+  protected addRoot(planting: string): void {
+    const roots = this.changes.rootsOf(planting);
+    if (roots !== null) {
+      this.changes.setRoots(planting, roots + 1);
+    }
+  }
+
+  protected undoRoots(event: Event): void {
+    // As with a wish, the button goes away.
+    (event.target as HTMLElement).closest<HTMLElement>('.roots')?.focus();
+    this.changes.undo();
+  }
+
+  private editOf(planting: Planting) {
+    const { id } = planting;
+    const count = this.changes.rootsOf(id);
+    const shown = count ?? this.changes.rootsBeforeRemoval(id) ?? planting.count;
+    const amount = amountWords(shown, harvestOf([planting]));
+    return {
+      amount,
+      // Null while the garden here still has a planting that is taken away.
+      roots:
+        count === null
+          ? null
+          : {
+              count,
+              // The number stands alone between the buttons.
+              rest: amount.slice(`${count}${NBSP}`.length),
+              canUndo: this.changes.undoablePlanting() === id,
+            },
+      words: this.changes.wordsOfPlanting(id),
+    };
+  }
+
   private fieldOf(id: string) {
     const draft = this.drafts().get(id);
     const isWrong = draft?.isWrong ?? false;
@@ -171,8 +225,8 @@ function rowsOf(garden: Garden, year: string, wishOf: (one: CropOfYear) => numbe
       ...linesOf({ ...one, wishKg: wishOf(one) }, year),
       plantings: one.plantings.map((planting) => ({
         id: planting.id,
-        variety: varietyName.get(planting.variety),
-        bed: bedName.get(planting.bed),
+        planting,
+        name: `${varietyName.get(planting.variety)}, ${bedName.get(planting.bed)}`,
         amount: amountWords(planting.count, harvestOf([planting])),
         season: seasonWords(planting, year),
       })),
