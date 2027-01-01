@@ -1,0 +1,173 @@
+app-chat-page {
+  display: block;
+}
+
+app-chat-page .content {
+  max-width: var(--text-measure);
+  padding: var(--page-side);
+  overflow-wrap: break-word;
+}
+
+app-chat-page h1 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--note-title-size);
+  line-height: 1.2;
+}
+
+app-chat-page .exchange {
+  margin-bottom: var(--space-5);
+}
+
+/* The question as it was written, with its lines. */
+app-chat-page h2 {
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--corner);
+  background: var(--title-open);
+  font-size: inherit;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+app-chat-page time {
+  display: block;
+  margin: 0 0 var(--space-3);
+  font-size: var(--small-size);
+}
+
+app-chat-page p {
+  margin: 0 0 var(--space-3);
+}
+
+/* The way to the entry that a question is about, between its words and its time. */
+app-chat-page .entry-link {
+  margin-bottom: 0;
+}
+
+/* The button stands beside the words, or below them where there is no room. */
+app-chat-page .with-button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+
+app-chat-page .soft {
+  color: var(--ink-soft);
+}
+
+app-chat-page .soft button {
+  color: var(--ink);
+}
+
+/* What the assistant has changed in the garden for the question above. */
+app-chat-page .changes {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-3);
+  border-left: var(--line-medium) solid var(--line);
+  list-style: none;
+}
+
+app-chat-page .changes span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+app-chat-page .refused {
+  color: var(--refused);
+}
+
+app-chat-page .text a {
+  color: var(--link);
+  text-underline-offset: 0.2em;
+}
+
+app-chat-page .text a:hover {
+  color: var(--ink);
+}
+
+app-chat-page form {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+/* The entry that the next question is about. */
+app-chat-page .about {
+  display: grid;
+  justify-items: start;
+  justify-self: stretch;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+app-chat-page .about p {
+  margin: 0;
+}
+
+/* All 6 that there may be in one row, also on a phone: twice as large as a button where there is room. */
+app-chat-page .photos {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, calc(2 * var(--control-height))));
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Squares, whatever the shape of the photo is. The ground shows while it is still coming. */
+app-chat-page .photos img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--corner);
+  background: var(--line);
+  object-fit: cover;
+}
+
+app-chat-page .send {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+app-chat-page .send button {
+  flex: none;
+}
+
+app-chat-page .send p {
+  margin: 0;
+  line-height: 1.3;
+}
+
+app-chat-page label {
+  font-weight: 600;
+}
+
+app-chat-page textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: var(--line-thin) solid var(--box-edge);
+  border-radius: var(--corner);
+  background: var(--card);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+app-chat-page button:disabled {
+  color: var(--pale-ink);
+  cursor: default;
+}
+
+app-chat-page button:disabled:hover {
+  border-color: var(--line-strong);
+}

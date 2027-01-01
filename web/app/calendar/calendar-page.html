@@ -1,0 +1,149 @@
+<app-site-nav page="calendar" [day]="place.shownDay()" [bed]="place.bed()" />
+
+<app-day-bar
+  [garden]="garden()"
+  [day]="day()"
+  [today]="place.today()"
+  (dayChange)="chooseDay($event)"
+  (todayAsked)="chooseToday()"
+  (heightChange)="topHeight.set($event)"
+/>
+
+<div class="content">
+  @let days = weather();
+  @if (days.length > 0) {
+    <section class="part weather" aria-labelledby="weather-heading">
+      <h2 id="weather-heading">Времето</h2>
+      <div class="card">
+        <table aria-labelledby="weather-heading">
+          <thead>
+            <tr>
+              <td></td>
+              @for (one of days; track one.day) {
+                <th scope="col">
+                  <span aria-hidden="true">{{ one.seen }}</span>
+                  <span class="visually-hidden">{{ one.heard }}</span>
+                </th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Мин.</th>
+              @for (one of days; track one.day) {
+                <td>{{ one.min }}</td>
+              }
+            </tr>
+            <tr>
+              <th scope="row">Макс.</th>
+              @for (one of days; track one.day) {
+                <td>{{ one.max }}</td>
+              }
+            </tr>
+            <tr>
+              <th scope="row">Дъжд, мм</th>
+              @for (one of days; track one.day) {
+                <td>{{ one.rain }}</td>
+              }
+            </tr>
+          </tbody>
+        </table>
+        <a class="link" href="https://open-meteo.com/">Данни за времето: Open-Meteo.com</a>
+      </div>
+    </section>
+  }
+  @if (reminders(); as address) {
+    <p class="reminders">
+      Напомняния на телефона: <a class="link" [href]="address">Отвори в ntfy</a>
+    </p>
+  }
+  <div role="status">
+    @switch (state()) {
+      @case ('loading') {
+        <p>Зареждам градината…</p>
+      }
+      @case ('absent') {
+        <p>Тук още няма градина.</p>
+        <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+      }
+      @case ('failed') {
+        <p class="failed">
+          Градината не се зареди.
+          <button type="button" (click)="readAgain()">Опитай пак</button>
+        </p>
+      }
+    }
+  </div>
+
+  @if (garden(); as garden) {
+    @let view = lateView();
+    @if (view.hasLine || view.isOpen) {
+      <section class="part late" aria-labelledby="late-heading">
+        <h2 id="late-heading">Закъсняло</h2>
+        <div class="card">
+          @if (view.hasLine) {
+            <div class="line">
+              <span id="late-words">{{ lateWords() }}</span>
+              <button
+                type="button"
+                [attr.aria-expanded]="view.isOpen"
+                [attr.aria-controls]="view.isOpen ? 'late-works' : null"
+                aria-describedby="late-heading late-words"
+                (click)="toggleLate()"
+              >
+                {{ view.isOpen ? 'Скрий' : 'Покажи' }}
+              </button>
+              @if (!view.isOpen && isLateRefused()) {
+                <p class="refused" role="alert">Има отметка, която не се записа.</p>
+              }
+            </div>
+          }
+          @if (view.isOpen) {
+            <app-work-list
+              id="late-works"
+              [garden]="garden"
+              [works]="late()"
+              [ticks]="pageTicks.all()"
+              [refused]="pageTicks.refused()"
+              [year]="year()"
+              [(open)]="openNotes"
+              (tickChange)="pageTicks.change($event)"
+            />
+          }
+        </div>
+      </section>
+    }
+    @for (month of months(); track month.name) {
+      <section class="part" [attr.aria-labelledby]="'month-' + $index">
+        <h2 [id]="'month-' + $index">{{ month.name }}</h2>
+        <div class="weeks">
+          @for (part of month.parts; track part.key) {
+            @if (part.works === null) {
+              <p class="nothing">{{ part.words }}</p>
+            } @else {
+              <div class="card week">
+                <h3>{{ part.words }}</h3>
+                <app-work-list
+                  [garden]="garden"
+                  [works]="part.works"
+                  [ticks]="pageTicks.all()"
+                  [refused]="pageTicks.refused()"
+                  [year]="year()"
+                  [week]="part.whole"
+                  [(open)]="openNotes"
+                  (tickChange)="pageTicks.change($event)"
+                />
+              </div>
+            }
+          }
+        </div>
+      </section>
+    }
+    <p class="end">
+      Край на {{ year() }}.
+      @if (nextYear(); as next) {
+        <button type="button" (click)="chooseYear(next)">{{ next }} ›</button>
+      }
+    </p>
+  }
+</div>

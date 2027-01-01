@@ -1,0 +1,143 @@
+:host {
+  display: block;
+}
+
+/* „Спри“ is shorter, and the buttons beside it must stay where they are. */
+.play {
+  min-width: var(--play-width);
+}
+
+.content {
+  padding: var(--page-side);
+}
+
+.content p {
+  margin: 0 0 var(--space-3);
+}
+
+.failed button {
+  margin-left: var(--space-2);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--column);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+/* As much as the window leaves under the links, the top and the line above the map, with the beginning
+   of the legend still in view. In a window as low as a phone held sideways that would be nothing. */
+.map {
+  --map-height: max(
+    var(--map-least),
+    100dvh - var(--nav-height) - var(--top-height) - var(--page-side) - var(--summary-reserve) -
+      var(--legend-in-view)
+  );
+
+  padding: var(--map-padding);
+}
+
+/* Always as high as a button, so that the map stays where it is when the button comes and goes. */
+.summary {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  height: var(--control-height);
+  margin-bottom: var(--space-2);
+  padding-inline: var(--space-2);
+  font-family: var(--font-condensed);
+  font-size: var(--small-size);
+}
+
+/* Two lines of it are as high as a button. */
+.summary p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  line-height: calc(var(--control-height) / 2);
+}
+
+.summary button {
+  flex: none;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3) var(--space-4);
+  color: var(--ink-soft);
+  list-style: none;
+}
+
+.colour {
+  display: inline-block;
+  width: var(--swatch-width);
+  height: var(--swatch-height);
+  margin-right: var(--space-2);
+  border-radius: var(--corner-small);
+}
+
+.seedling {
+  background: var(--seedling);
+}
+
+.growing {
+  background: var(--growing);
+}
+
+.picking {
+  background: var(--picking);
+}
+
+.frost {
+  border: var(--line-thin) solid var(--line-strong);
+  background: var(--frost);
+}
+
+/* The column stands under the map. The page asks for the same width, `NARROW` in `map-page.ts`. */
+@media (max-width: 959.98px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+}
+
+/* From the same width on, the map and its legend stay in view while the cards beside them scroll. The
+   margin lets the column reach below the last card at the end of the page, else the legend would push
+   the map under the top. */
+@media (min-width: 960px) {
+  .columns > :first-child {
+    position: sticky;
+    top: calc(var(--top-reserve) + var(--space-2));
+    margin-bottom: -100dvh;
+  }
+}
+
+@media (max-width: 699.98px) {
+  /* It has only its sign here. */
+  .play {
+    min-width: var(--control-width);
+  }
+
+  /* Nothing is reserved here: the button has a row of its own while it is there. */
+  .summary {
+    display: grid;
+    gap: var(--space-2);
+    justify-items: start;
+    height: auto;
+  }
+
+  .summary button {
+    text-align: start;
+    white-space: normal;
+  }
+}

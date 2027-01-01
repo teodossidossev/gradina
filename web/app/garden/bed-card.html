@@ -1,0 +1,38 @@
+<section class="card" aria-labelledby="bed-heading">
+  <header>
+    <h2 #heading id="bed-heading" tabindex="-1">{{ bed().name }}</h2>
+    <button type="button" class="link" (click)="closed.emit()">Цялата градина</button>
+  </header>
+  <p class="size">{{ size() }}</p>
+  @if (bed().note) {
+    <p class="note">{{ bed().note }}</p>
+  }
+  <app-bed-close-up [bed]="bed()" [day]="day()" [standing]="standing()" />
+
+  @if (plantings().length === 0) {
+    <p class="empty">Тук тази година още нищо не е планирано.</p>
+  } @else {
+    <div class="months" aria-hidden="true">
+      @for (letter of letters; track $index) {
+        <span>{{ letter }}</span>
+      }
+    </div>
+    <ol>
+      @for (one of plantings(); track one.planting.id) {
+        <li [class.pale]="!standing().includes(one)">
+          <div class="head">
+            <span class="disc">{{ one.number }}</span>
+            <h3>{{ one.name }}</h3>
+            <span class="amount">{{ one.amount }}</span>
+          </div>
+          <app-season-line [planting]="one.planting" [day]="day()" />
+          <p class="season">{{ one.season }}</p>
+          <p class="layout">{{ one.layout }}</p>
+          @if (one.planting.note) {
+            <p class="note">{{ one.planting.note }}</p>
+          }
+        </li>
+      }
+    </ol>
+  }
+</section>

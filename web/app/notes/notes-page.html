@@ -1,0 +1,103 @@
+<app-site-nav page="notes" [day]="position().day" [bed]="position().bed" />
+
+<div class="content">
+  @if (years().length > 0) {
+    <nav #titlesColumn class="titles" aria-label="Всички записки">
+      @for (group of years(); track group.year) {
+        <div class="group">
+          <p class="year" [id]="'notes-' + group.year">{{ group.year }}</p>
+          <ul [attr.aria-labelledby]="'notes-' + group.year">
+            @for (note of group.notes; track note.id) {
+              <li>
+                <a
+                  [routerLink]="['/notes', note.id]"
+                  [queryParams]="position()"
+                  [attr.aria-current]="note.id === open()?.id ? 'page' : null"
+                  >{{ note.title }}</a
+                >
+                @if (note.id === open()?.id && listedParts().length > 0) {
+                  <nav #partsInColumn class="parts" aria-label="Части на записката" tabindex="-1">
+                    <ng-container
+                      [ngTemplateOutlet]="partLinks"
+                      [ngTemplateOutletContext]="{ read: readPartKey() }"
+                    />
+                  </nav>
+                }
+              </li>
+            }
+          </ul>
+        </div>
+      }
+    </nav>
+  }
+
+  <article>
+    <h1>{{ open()?.title ?? 'Записки' }}</h1>
+
+    <div role="status">
+      @switch (state()) {
+        @case ('loading') {
+          <p>Зареждам градината…</p>
+        }
+        @case ('absent') {
+          <p>Тук още няма градина.</p>
+          <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+        }
+        @case ('failed') {
+          <p>
+            Градината не се зареди.
+            <button type="button" (click)="readAgain()">Опитай пак</button>
+          </p>
+        }
+      }
+    </div>
+
+    @if (open()) {
+      @if (listedParts().length > 0) {
+        <!-- The styles show one of the two lists: this one, or the one in the column. -->
+        <nav #partsList id="parts" class="parts" aria-label="Части на записката" tabindex="-1">
+          <ng-container [ngTemplateOutlet]="partLinks" />
+        </nav>
+      }
+      <div #text class="text">
+        @for (part of parts(); track part.id) {
+          @if (part.title !== null) {
+            <h2 [id]="part.id">{{ part.title }}</h2>
+            <div [innerHTML]="part.html"></div>
+            @if (listedParts().length > 0) {
+              <p class="way-back">
+                <a [href]="address() + '#parts'" (click)="leadToParts($event)">Към частите</a>
+              </p>
+            }
+          } @else {
+            <div [id]="part.id" [innerHTML]="part.html"></div>
+          }
+        }
+      </div>
+    } @else if (garden()) {
+      @if (id() !== null) {
+        <p>Няма такава записка.</p>
+        <p><a routerLink="/notes" [queryParams]="position()">Всички записки</a></p>
+      } @else {
+        <p>Още няма записки.</p>
+        <p>Добавят се през асистента, свързан с градината.</p>
+      }
+    }
+  </article>
+</div>
+
+<ng-template #partLinks let-read="read">
+  <ul>
+    @for (part of listedParts(); track part.key) {
+      <li>
+        <a
+          [routerLink]="[]"
+          queryParamsHandling="preserve"
+          [fragment]="part.id"
+          [attr.aria-current]="part.key === read ? 'true' : null"
+          >{{ part.title }}</a
+        >
+      </li>
+    }
+  </ul>
+</ng-template>

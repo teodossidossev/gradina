@@ -1,0 +1,192 @@
+app-notes-page {
+  display: block;
+}
+
+app-notes-page .content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  padding: var(--page-side);
+}
+
+app-notes-page :is(h1, .text h2, .titles a, .parts a) {
+  text-wrap: balance;
+}
+
+/* The titles: a column beside the text, and on a narrow page a row above it. Both scroll, and the room
+   around them shows the frame of the link that has the focus. */
+app-notes-page .titles {
+  margin: calc(-1 * var(--space-2));
+  padding: var(--space-2);
+}
+
+app-notes-page .titles ul,
+app-notes-page .parts ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+app-notes-page .titles .year {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--small-size);
+}
+
+app-notes-page .titles a {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: var(--control-height);
+  padding: var(--space-1) var(--space-3);
+  border: var(--line-thin) solid transparent;
+  border-radius: var(--corner);
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+app-notes-page .titles a:hover {
+  border-color: var(--line-strong);
+}
+
+app-notes-page .titles a[aria-current='page'] {
+  border-color: var(--title-open-edge);
+  background: var(--title-open);
+  font-weight: 700;
+}
+
+app-notes-page article {
+  min-width: 0;
+  max-width: var(--text-measure);
+  overflow-wrap: break-word;
+}
+
+app-notes-page h1 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--note-title-size);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+app-notes-page article a {
+  color: var(--link);
+  text-underline-offset: 0.2em;
+}
+
+app-notes-page article a:hover {
+  color: var(--ink);
+}
+
+app-notes-page [role='status'] button {
+  margin-left: var(--space-2);
+}
+
+app-notes-page article .parts {
+  margin-bottom: var(--space-3);
+}
+
+app-notes-page article .parts ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+}
+
+app-notes-page :is(article .parts, .way-back) a {
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+
+app-notes-page article .parts a {
+  min-height: var(--control-height);
+}
+
+/* A narrow window may have a mouse and be touched too, so the pointer does not decide its height. */
+app-notes-page .way-back a {
+  width: fit-content;
+  min-height: var(--finger-least);
+}
+
+@media (min-width: 800px) {
+  app-notes-page .content:has(.titles) {
+    grid-template-columns: var(--title-column) minmax(0, 1fr);
+    gap: var(--space-5);
+    align-items: start;
+  }
+
+  /* As high as the window leaves under the links to the pages, so that its end is in view before the
+     text scrolls too. */
+  app-notes-page .titles {
+    position: sticky;
+    top: calc(var(--page-side) - var(--space-2));
+    box-sizing: border-box;
+    max-height: calc(100dvh - var(--nav-height) - 2 * var(--page-side) + 2 * var(--space-2));
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  app-notes-page .group + .group {
+    margin-top: var(--space-4);
+  }
+
+  app-notes-page .titles .year {
+    padding: 0 var(--space-3);
+  }
+
+  app-notes-page .titles .parts {
+    margin: var(--space-1) 0 var(--space-2) var(--space-3);
+    border-left: var(--line-thin) solid var(--line);
+  }
+
+  /* The mark takes the place of a border that is always there, so nothing moves. */
+  app-notes-page .titles .parts a {
+    border: 0;
+    border-left: var(--line-edge) solid transparent;
+    border-radius: 0;
+    color: var(--ink-soft);
+    font-size: var(--small-size);
+    line-height: var(--part-line);
+  }
+
+  app-notes-page .titles .parts a:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+
+  app-notes-page .titles .parts a[aria-current='true'] {
+    border-color: var(--part-mark);
+    background: var(--title-open);
+    color: var(--ink);
+  }
+
+  /* The column is beside the text all the time. */
+  app-notes-page :is(article .parts, .way-back) {
+    display: none;
+  }
+}
+
+@media (max-width: 799.98px) {
+  /* The parts stand above the text. */
+  app-notes-page .titles .parts {
+    display: none;
+  }
+
+  app-notes-page .titles {
+    display: flex;
+    gap: var(--space-4);
+    overflow-x: auto;
+  }
+
+  app-notes-page .group,
+  app-notes-page .titles ul {
+    display: flex;
+    flex: none;
+    gap: var(--space-1);
+    align-items: center;
+  }
+
+  app-notes-page .titles a {
+    white-space: nowrap;
+  }
+}

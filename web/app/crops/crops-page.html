@@ -1,0 +1,159 @@
+<app-site-nav page="crops" [day]="place.shownDay()" [bed]="place.bed()" />
+
+<div class="content">
+  <!-- The list of the years shows the year when there is one, and the heading still says it. -->
+  <div class="title">
+    <h1>
+      Зеленчуци
+      @if (garden()) {
+        <span [class.visually-hidden]="years().length > 1">{{ year() }}</span>
+      }
+    </h1>
+    @if (years().length > 1) {
+      <select aria-label="Година" (change)="chooseYear($event)">
+        @for (one of years(); track one) {
+          <option [value]="one" [selected]="one === year()">{{ one }}</option>
+        }
+      </select>
+    }
+  </div>
+
+  <div role="status">
+    @switch (state()) {
+      @case ('loading') {
+        <p>Зареждам градината…</p>
+      }
+      @case ('absent') {
+        <p>Тук още няма градина.</p>
+        <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+      }
+      @case ('failed') {
+        <p class="failed">
+          Градината не се зареди.
+          <button type="button" (click)="readAgain()">Опитай пак</button>
+        </p>
+      }
+    }
+  </div>
+
+  @if (rows().length > 0) {
+    <ul class="card crops">
+      @for (row of rows(); track row.id) {
+        @let isOpen = row.plantings.length > 0 && open().has(row.id);
+        <li class="crop">
+          <h2>
+            @if (row.plantings.length > 0) {
+              <button
+                type="button"
+                class="name"
+                [attr.aria-expanded]="isOpen"
+                [attr.aria-controls]="isOpen ? 'plantings-' + row.id : null"
+                (click)="toggle(row.id)"
+              >
+                {{ row.name }}
+              </button>
+            } @else {
+              <span class="name">{{ row.name }}</span>
+            }
+          </h2>
+          <div class="lines">
+            <p class="amount">{{ row.amount }}</p>
+            @if (row.picked) {
+              <p>{{ row.picked }}</p>
+            }
+            @if (row.field; as field) {
+              <div class="wish" tabindex="-1">
+                <label [attr.for]="'wish-' + row.id"
+                  >Искаме<span class="visually-hidden"> от {{ row.name }}, кг</span></label
+                >
+                <!-- As wide as the longest wish, „9999,99“. -->
+                <input
+                  #field
+                  size="8"
+                  type="text"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  [id]="'wish-' + row.id"
+                  [attr.aria-invalid]="field.isWrong || null"
+                  [attr.aria-describedby]="'words-' + row.id"
+                  (input)="write(row.id, $event)"
+                  (keydown.enter)="save(row.id)"
+                  (blur)="save(row.id)"
+                />
+                <span>кг{{ row.comparison && ', ' + row.comparison }}</span>
+                @if (field.canUndo) {
+                  <button type="button" class="link" (click)="undo(row.id, $event)">Върни</button>
+                }
+              </div>
+              <!-- Always there, so that a screen reader tells what comes into it. -->
+              <div class="words" aria-live="polite" [id]="'words-' + row.id">
+                @if (field.words) {
+                  <p>{{ field.words }}</p>
+                }
+              </div>
+            } @else if (row.wish) {
+              <p>{{ row.wish }}</p>
+            }
+            @if (row.week) {
+              <p>{{ row.week }}</p>
+            }
+          </div>
+          @if (isOpen) {
+            <ul class="plantings" [id]="'plantings-' + row.id">
+              @for (one of row.plantings; track one.id) {
+                <li class="planting">
+                  <h3>{{ one.name }}</h3>
+                  @if (one.edit?.roots; as roots) {
+                    <div class="roots" tabindex="-1">
+                      <!-- One button for both, so that the keyboard stays on it at the last root. -->
+                      <button
+                        type="button"
+                        [attr.aria-label]="
+                          (roots.count === 1 ? 'Махни ' : 'Един корен по-малко, ') + one.name
+                        "
+                        (click)="takeRoot(one.id, row.id, $event)"
+                      >
+                        {{ roots.count === 1 ? 'Махни' : '−' }}
+                      </button>
+                      <span class="count">{{ roots.count }}</span>
+                      <button
+                        type="button"
+                        [attr.aria-label]="'Един корен повече, ' + one.name"
+                        (click)="addRoot(one.id)"
+                      >
+                        +
+                      </button>
+                      <span>{{ roots.rest }}</span>
+                      @if (roots.canUndo) {
+                        <button type="button" class="link" (click)="undoRoots($event)">
+                          Върни
+                        </button>
+                      }
+                    </div>
+                  } @else {
+                    <p class="roots">{{ one.edit?.amount ?? one.amount }}</p>
+                  }
+                  @if (one.edit; as edit) {
+                    <div class="words" aria-live="polite">
+                      @if (edit.words) {
+                        <p>{{ edit.words }}</p>
+                      }
+                    </div>
+                  }
+                  <p>{{ one.season }}</p>
+                </li>
+              }
+            </ul>
+          }
+        </li>
+      }
+    </ul>
+    <p class="counted">
+      Всяко засаждане се брои в годината, в която започва да се бере. Ако няма беритба, се брои
+      първата година в лехата. Набраното се брои в годината, в която е набрано.
+    </p>
+  } @else if (garden()) {
+    <p>Още няма зеленчуци.</p>
+    <p>Добавят се през асистента, свързан с градината.</p>
+  }
+</div>

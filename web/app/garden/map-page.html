@@ -1,0 +1,87 @@
+<app-site-nav page="map" [day]="place.shownDay()" [bed]="place.bed()" />
+
+<app-day-bar
+  [garden]="garden()"
+  [day]="day()"
+  [today]="place.today()"
+  (dayChange)="place.chooseDay($event)"
+  (todayAsked)="place.chooseToday()"
+  (heightChange)="topHeight.set($event)"
+>
+  <button type="button" class="play" (click)="togglePlay()">
+    <span class="wide">{{ playing() ? 'Спри' : 'Пусни годината' }}</span>
+    <span class="small" aria-hidden="true">{{ playing() ? '■' : '▶' }}</span>
+    <span class="small visually-hidden">{{ playing() ? 'Спри' : 'Пусни годината' }}</span>
+  </button>
+</app-day-bar>
+
+<div class="content">
+  <div role="status">
+    @switch (state()) {
+      @case ('loading') {
+        <p>Зареждам градината…</p>
+      }
+      @case ('absent') {
+        <p>Тук още няма градина.</p>
+        <p>Внася се с командата <code>npm run garden -- import &lt;файл&gt;</code>.</p>
+      }
+      @case ('failed') {
+        <p class="failed">
+          Градината не се зареди.
+          <button type="button" (click)="readAgain()">Опитай пак</button>
+        </p>
+      }
+    }
+  </div>
+
+  @if (garden(); as garden) {
+    <div class="columns">
+      <div>
+        <div class="card map">
+          <!-- No live region, since it changes with every day that is played. -->
+          <div class="summary">
+            <p>{{ bedsWords() }}</p>
+            @if (fullestDay(); as fullest) {
+              <button type="button" (click)="chooseFullestDay(fullest.day)">
+                {{ fullest.words }}
+              </button>
+            }
+          </div>
+          <app-garden-map
+            [garden]="garden"
+            [day]="day()"
+            [chosen]="place.bed()"
+            (chosenChange)="place.chooseBed($event)"
+          />
+        </div>
+        <ul class="card legend" aria-label="Цветовете">
+          <li><span class="colour seedling"></span>расте като разсад</li>
+          <li><span class="colour growing"></span>в лехата</li>
+          <li><span class="colour picking"></span>бере се</li>
+          <li><span class="colour frost"></span>може да има слана</li>
+        </ul>
+      </div>
+      <div class="cards">
+        @if (chosenBed(); as bed) {
+          <app-bed-card
+            [garden]="garden"
+            [bed]="bed"
+            [day]="day()"
+            (closed)="place.chooseBed(null)"
+          />
+        }
+        <app-week-cards
+          [garden]="garden"
+          [day]="day()"
+          [today]="place.today()"
+          [works]="works()"
+          [ticks]="pageTicks.all()"
+          [refused]="pageTicks.refused()"
+          (tickChange)="pageTicks.change($event)"
+          (bedChosen)="chooseBedInCard($event)"
+          (workBedChosen)="chooseBedOfWork($event)"
+        />
+      </div>
+    </div>
+  }
+</div>

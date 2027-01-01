@@ -1,0 +1,631 @@
+{
+  "name": "Примерна градина",
+  "area": { "width": 900, "length": 700 },
+  "frost": { "until": "04-18", "from": "10-25" },
+  "structures": [
+    {
+      "id": "house-wall",
+      "name": "Стена на къщата",
+      "kind": "building",
+      "x": 0,
+      "y": 0,
+      "width": 900,
+      "length": 30,
+      "note": "Пази от северния вятър."
+    },
+    {
+      "id": "greenhouse",
+      "name": "Оранжерия",
+      "kind": "greenhouse",
+      "x": 40,
+      "y": 80,
+      "width": 340,
+      "length": 500,
+      "note": "Вратата е от юг."
+    },
+    {
+      "id": "path",
+      "name": "Пътека",
+      "kind": "path",
+      "x": 410,
+      "y": 30,
+      "width": 70,
+      "length": 670,
+      "note": ""
+    },
+    {
+      "id": "tree",
+      "name": "Дърво",
+      "kind": "tree",
+      "x": 740,
+      "y": 520,
+      "width": 240,
+      "length": 240,
+      "note": "Короната излиза извън градината."
+    }
+  ],
+  "beds": [
+    {
+      "id": "greenhouse-west",
+      "name": "Оранжерия запад",
+      "kind": "raised",
+      "x": 60,
+      "y": 100,
+      "width": 120,
+      "length": 460,
+      "depth": 40,
+      "structure": "greenhouse",
+      "note": ""
+    },
+    {
+      "id": "greenhouse-east",
+      "name": "Оранжерия изток",
+      "kind": "raised",
+      "x": 240,
+      "y": 100,
+      "width": 120,
+      "length": 460,
+      "depth": 40,
+      "structure": "greenhouse",
+      "note": ""
+    },
+    {
+      "id": "open-bed",
+      "name": "Голямата леха",
+      "kind": "raised",
+      "x": 540,
+      "y": 80,
+      "width": 300,
+      "length": 120,
+      "depth": 30,
+      "structure": null,
+      "note": "Слънце през целия ден."
+    },
+    {
+      "id": "round-west",
+      "name": "Кръгла леха запад",
+      "kind": "round",
+      "x": 540,
+      "y": 260,
+      "width": 120,
+      "length": 120,
+      "depth": 35,
+      "structure": null,
+      "note": ""
+    },
+    {
+      "id": "round-east",
+      "name": "Кръгла леха изток",
+      "kind": "round",
+      "x": 720,
+      "y": 260,
+      "width": 120,
+      "length": 120,
+      "depth": 35,
+      "structure": null,
+      "note": ""
+    },
+    {
+      "id": "crate-1",
+      "name": "Каса 1",
+      "kind": "crate",
+      "x": 540,
+      "y": 440,
+      "width": 60,
+      "length": 40,
+      "depth": 25,
+      "structure": null,
+      "note": ""
+    },
+    {
+      "id": "crate-2",
+      "name": "Каса 2",
+      "kind": "crate",
+      "x": 630,
+      "y": 440,
+      "width": 60,
+      "length": 40,
+      "depth": 25,
+      "structure": null,
+      "note": ""
+    }
+  ],
+  "crops": [
+    {
+      "id": "tomato",
+      "name": "Домат",
+      "family": "Картофови",
+      "shape": "fruit",
+      "colour": "#d64532",
+      "wishKg": 60,
+      "coverBelowC": 5
+    },
+    {
+      "id": "pepper",
+      "name": "Пипер",
+      "family": "Картофови",
+      "shape": "long",
+      "colour": "#e08a1e",
+      "coverBelowC": 5
+    },
+    {
+      "id": "lettuce",
+      "name": "Маруля",
+      "family": "Сложноцветни",
+      "shape": "leaf",
+      "colour": "#8fbf4d",
+      "wishKg": 30
+    },
+    {
+      "id": "carrot",
+      "name": "Морков",
+      "family": "Сенникоцветни",
+      "shape": "root",
+      "colour": "#ed7d31"
+    },
+    {
+      "id": "cucumber",
+      "name": "Краставица",
+      "family": "Тиквови",
+      "shape": "vine",
+      "colour": "#3f8f4f",
+      "wishKg": 12
+    },
+    {
+      "id": "thyme",
+      "name": "Мащерка",
+      "family": "Устоцветни",
+      "shape": "herb",
+      "colour": "#7f9c7a"
+    },
+    {
+      "id": "bean",
+      "name": "Фасул",
+      "family": "Бобови",
+      "shape": "pod",
+      "colour": "#c9b458"
+    },
+    {
+      "id": "onion",
+      "name": "Лук",
+      "family": "Лукови",
+      "shape": "bulb",
+      "colour": "#b5794a"
+    }
+  ],
+  "varieties": [
+    {
+      "id": "tomato-dawn",
+      "crop": "tomato",
+      "name": "Ранна зора",
+      "link": "https://example.com/tomato-dawn",
+      "note": "Измислен ранен сорт."
+    },
+    {
+      "id": "tomato-ember",
+      "crop": "tomato",
+      "name": "Есенна жарава",
+      "link": null,
+      "note": "Измислен късен сорт."
+    },
+    { "id": "pepper-horn", "crop": "pepper", "name": "Сладък рог", "link": null, "note": "" },
+    {
+      "id": "lettuce-spring",
+      "crop": "lettuce",
+      "name": "Пролетна роза",
+      "link": null,
+      "note": ""
+    },
+    { "id": "lettuce-snow", "crop": "lettuce", "name": "Снежна глава", "link": null, "note": "" },
+    { "id": "carrot-pencil", "crop": "carrot", "name": "Оранжев молив", "link": null, "note": "" },
+    { "id": "cucumber-vine", "crop": "cucumber", "name": "Зелена лоза", "link": null, "note": "" },
+    { "id": "thyme-stone", "crop": "thyme", "name": "Каменна", "link": null, "note": "" },
+    { "id": "bean-yellow", "crop": "bean", "name": "Жълта шушулка", "link": null, "note": "" },
+    { "id": "onion-gold", "crop": "onion", "name": "Златна глава", "link": null, "note": "" }
+  ],
+  "plantings": [
+    {
+      "id": "spring-lettuce",
+      "bed": "greenhouse-west",
+      "variety": "lettuce-spring",
+      "count": 32,
+      "layout": {
+        "kind": "grid",
+        "x": 22.5,
+        "y": 30,
+        "columns": 4,
+        "rows": 8,
+        "columnGap": 25,
+        "rowGap": 25
+      },
+      "spread": 25,
+      "start": "planted",
+      "seedlings": { "sow": "2027-01-15", "count": 40 },
+      "from": "2027-02-20",
+      "to": "2027-04-05",
+      "harvest": { "from": "2027-03-20", "to": "2027-04-05" },
+      "yieldKg": 8,
+      "note": "Освобождава мястото за доматите."
+    },
+    {
+      "id": "early-tomatoes",
+      "bed": "greenhouse-west",
+      "variety": "tomato-dawn",
+      "count": 10,
+      "layout": {
+        "kind": "grid",
+        "x": 30,
+        "y": 30,
+        "columns": 2,
+        "rows": 5,
+        "columnGap": 60,
+        "rowGap": 50
+      },
+      "spread": 50,
+      "start": "planted",
+      "seedlings": { "sow": "2027-02-10", "count": 14 },
+      "from": "2027-04-08",
+      "to": "2027-09-30",
+      "harvest": { "from": "2027-06-20", "to": "2027-09-15" },
+      "yieldKg": 30,
+      "note": "Връзват се на колчета."
+    },
+    {
+      "id": "late-tomatoes",
+      "bed": "greenhouse-west",
+      "variety": "tomato-ember",
+      "count": 6,
+      "layout": {
+        "kind": "grid",
+        "x": 30,
+        "y": 295,
+        "columns": 2,
+        "rows": 3,
+        "columnGap": 60,
+        "rowGap": 60
+      },
+      "spread": 60,
+      "start": "planted",
+      "seedlings": { "sow": "2027-03-15", "count": 8 },
+      "from": "2027-05-10",
+      "to": "2027-10-20",
+      "harvest": { "from": "2027-08-01", "to": "2027-10-20" },
+      "yieldKg": 22.5,
+      "note": ""
+    },
+    {
+      "id": "winter-lettuce",
+      "bed": "greenhouse-west",
+      "variety": "lettuce-snow",
+      "count": 32,
+      "layout": {
+        "kind": "grid",
+        "x": 22.5,
+        "y": 30,
+        "columns": 4,
+        "rows": 8,
+        "columnGap": 25,
+        "rowGap": 25
+      },
+      "spread": 25,
+      "start": "planted",
+      "seedlings": { "sow": "2027-09-01", "count": 36 },
+      "from": "2027-10-05",
+      "to": "2027-12-20",
+      "harvest": { "from": "2027-11-20", "to": "2027-12-20" },
+      "yieldKg": 7,
+      "note": ""
+    },
+    {
+      "id": "cucumbers",
+      "bed": "greenhouse-east",
+      "variety": "cucumber-vine",
+      "count": 5,
+      "layout": {
+        "kind": "grid",
+        "x": 60,
+        "y": 40,
+        "columns": 1,
+        "rows": 5,
+        "columnGap": 45,
+        "rowGap": 45
+      },
+      "spread": 60,
+      "start": "planted",
+      "seedlings": { "sow": "2027-03-20", "count": 6 },
+      "from": "2027-04-20",
+      "to": "2027-09-10",
+      "harvest": { "from": "2027-06-10", "to": "2027-09-05" },
+      "yieldKg": 25,
+      "note": "Катерят се по мрежа."
+    },
+    {
+      "id": "peppers",
+      "bed": "greenhouse-east",
+      "variety": "pepper-horn",
+      "count": 12,
+      "layout": {
+        "kind": "grid",
+        "x": 20,
+        "y": 280,
+        "columns": 3,
+        "rows": 4,
+        "columnGap": 40,
+        "rowGap": 45
+      },
+      "spread": 40,
+      "start": "planted",
+      "seedlings": { "sow": "2027-02-20", "count": 16 },
+      "from": "2027-05-05",
+      "to": "2027-10-15",
+      "harvest": { "from": "2027-07-10", "to": "2027-10-10" },
+      "yieldKg": 14,
+      "note": ""
+    },
+    {
+      "id": "autumn-lettuce",
+      "bed": "greenhouse-east",
+      "variety": "lettuce-snow",
+      "count": 26,
+      "layout": {
+        "kind": "grid",
+        "x": 22.5,
+        "y": 30,
+        "columns": 4,
+        "rows": 7,
+        "columnGap": 25,
+        "rowGap": 25
+      },
+      "spread": 25,
+      "start": "planted",
+      "seedlings": null,
+      "from": "2027-09-20",
+      "to": "2027-11-30",
+      "harvest": { "from": "2027-10-25", "to": "2027-11-30" },
+      "yieldKg": 6,
+      "note": "Купен разсад."
+    },
+    {
+      "id": "spring-carrots",
+      "bed": "open-bed",
+      "variety": "carrot-pencil",
+      "count": 200,
+      "layout": {
+        "kind": "grid",
+        "x": 10,
+        "y": 20,
+        "columns": 40,
+        "rows": 5,
+        "columnGap": 3,
+        "rowGap": 20
+      },
+      "spread": 6,
+      "start": "sown",
+      "seedlings": null,
+      "from": "2027-03-20",
+      "to": "2027-07-10",
+      "harvest": { "from": "2027-06-15", "to": "2027-07-10" },
+      "yieldKg": 12,
+      "note": "Сеят се на редове."
+    },
+    {
+      "id": "onions",
+      "bed": "open-bed",
+      "variety": "onion-gold",
+      "count": 80,
+      "layout": {
+        "kind": "grid",
+        "x": 150,
+        "y": 15,
+        "columns": 12,
+        "rows": 7,
+        "columnGap": 12,
+        "rowGap": 15
+      },
+      "spread": 12,
+      "start": "planted",
+      "seedlings": null,
+      "from": "2027-03-15",
+      "to": "2027-07-25",
+      "harvest": { "from": "2027-07-10", "to": "2027-07-25" },
+      "yieldKg": 9,
+      "note": "От арпаджик."
+    },
+    {
+      "id": "bush-beans",
+      "bed": "open-bed",
+      "variety": "bean-yellow",
+      "count": 15,
+      "layout": {
+        "kind": "grid",
+        "x": 15,
+        "y": 20,
+        "columns": 5,
+        "rows": 3,
+        "columnGap": 25,
+        "rowGap": 40
+      },
+      "spread": 30,
+      "start": "sown",
+      "seedlings": null,
+      "from": "2027-07-15",
+      "to": "2027-10-10",
+      "harvest": { "from": "2027-09-05", "to": "2027-10-10" },
+      "yieldKg": 4,
+      "note": ""
+    },
+    {
+      "id": "autumn-carrots",
+      "bed": "open-bed",
+      "variety": "carrot-pencil",
+      "count": 200,
+      "layout": {
+        "kind": "grid",
+        "x": 160,
+        "y": 20,
+        "columns": 40,
+        "rows": 5,
+        "columnGap": 3,
+        "rowGap": 20
+      },
+      "spread": 6,
+      "start": "sown",
+      "seedlings": null,
+      "from": "2027-08-01",
+      "to": "2027-11-15",
+      "harvest": { "from": "2027-10-20", "to": "2027-11-15" },
+      "yieldKg": 11,
+      "note": ""
+    },
+    {
+      "id": "thyme",
+      "bed": "round-west",
+      "variety": "thyme-stone",
+      "count": 6,
+      "layout": { "kind": "ring", "radius": 45 },
+      "spread": 30,
+      "start": "planted",
+      "seedlings": null,
+      "from": "2027-04-15",
+      "to": null,
+      "harvest": { "from": "2027-06-01", "to": "2027-09-30" },
+      "yieldKg": 0.4,
+      "note": "Остава и през следващите години."
+    },
+    {
+      "id": "middle-tomato",
+      "bed": "round-west",
+      "variety": "tomato-ember",
+      "count": 1,
+      "layout": { "kind": "ring", "radius": 0 },
+      "spread": 50,
+      "start": "planted",
+      "seedlings": { "sow": "2027-03-15", "count": 2 },
+      "from": "2027-05-15",
+      "to": "2027-10-01",
+      "harvest": { "from": "2027-08-05", "to": "2027-10-01" },
+      "yieldKg": 3.5,
+      "note": ""
+    },
+    {
+      "id": "climbing-beans",
+      "bed": "round-east",
+      "variety": "bean-yellow",
+      "count": 8,
+      "layout": { "kind": "ring", "radius": 45 },
+      "spread": 25,
+      "start": "sown",
+      "seedlings": null,
+      "from": "2027-05-05",
+      "to": "2027-08-25",
+      "harvest": { "from": "2027-07-05", "to": "2027-08-20" },
+      "yieldKg": 5,
+      "note": "Катери се по пръти, събрани на върха."
+    },
+    {
+      "id": "green-onions",
+      "bed": "crate-1",
+      "variety": "onion-gold",
+      "count": 21,
+      "layout": {
+        "kind": "grid",
+        "x": 6,
+        "y": 8,
+        "columns": 7,
+        "rows": 3,
+        "columnGap": 8,
+        "rowGap": 12
+      },
+      "spread": 8,
+      "start": "planted",
+      "seedlings": null,
+      "from": "2027-03-10",
+      "to": "2027-05-20",
+      "harvest": { "from": "2027-04-20", "to": "2027-05-20" },
+      "yieldKg": 1.2,
+      "note": "За зелено."
+    },
+    {
+      "id": "cut-lettuce",
+      "bed": "crate-2",
+      "variety": "lettuce-spring",
+      "count": 21,
+      "layout": {
+        "kind": "grid",
+        "x": 6,
+        "y": 8,
+        "columns": 7,
+        "rows": 3,
+        "columnGap": 8,
+        "rowGap": 12
+      },
+      "spread": 10,
+      "start": "sown",
+      "seedlings": null,
+      "from": "2027-03-25",
+      "to": "2027-06-10",
+      "harvest": { "from": "2027-05-01", "to": "2027-06-10" },
+      "yieldKg": 1.5,
+      "note": "Реже се на листа."
+    }
+  ],
+  "notes": [
+    {
+      "id": "plan-2027",
+      "title": "План 2027",
+      "year": 2027,
+      "text": "Какво се прави всеки месец в примерната градина. Колко вода иска всяка леха, пише в [Поливане](#polivane-2).\n\n## Месеци\n\n| Месец | Сее се | Сади се | Бере се |\n| --- | --- | --- | --- |\n| Януари | маруля за разсад | | |\n| Февруари | домат и пипер за разсад | маруля | |\n| Март | краставица и домат за разсад, моркови, маруля | лук | маруля |\n| Април | | домат, краставица, мащерка | маруля, зелен лук |\n| Май | фасул | домат, пипер | маруля, зелен лук |\n| Юни | | | моркови, краставици, домати, мащерка |\n| Юли | фасул | | домати, краставици, пипер, лук, моркови, фасул |\n| Август | моркови | | домати, краставици, пипер, фасул |\n| Септември | маруля за разсад | маруля | домати, краставици, пипер, фасул |\n| Октомври | | маруля | домати, пипер, моркови, фасул, маруля |\n| Ноември | | | маруля, моркови |\n| Декември | | | маруля |\n\n## Поливане\n\nСутрин рано, в основата на растенията:\n\n- Оранжерията: през ден, по 20 литра на леха, а в жегите всеки ден.\n- Голямата леха: два пъти в седмицата, по 60 литра.\n- Кръглите лехи: веднъж в седмицата. Мащерката иска малко вода.\n- Касите: всеки ден, по 5 литра, защото пръстта в тях съхне бързо.\n"
+    }
+  ],
+  "chores": [
+    {
+      "id": "side-shoots",
+      "title": "Махни колтуците",
+      "beds": ["greenhouse-west", "round-west"],
+      "from": "2027-05-19",
+      "to": "2027-09-12",
+      "everyWeeks": 1,
+      "note": "Сутрин, докато са малки."
+    },
+    {
+      "id": "feeding",
+      "title": "Подхрани зеленчуците",
+      "beds": ["greenhouse-west", "greenhouse-east"],
+      "from": "2027-05-17",
+      "to": "2027-08-29",
+      "everyWeeks": 2,
+      "note": ""
+    },
+    {
+      "id": "hail-net",
+      "title": "Опъни мрежата против градушка",
+      "beds": [],
+      "from": "2027-04-19",
+      "to": "2027-04-30",
+      "everyWeeks": null,
+      "note": "Остава до октомври."
+    }
+  ],
+  "journal": [
+    {
+      "id": "tomato-blight",
+      "day": "2027-06-15",
+      "text": "Видях мана по доматите Ранна зора.",
+      "bed": "greenhouse-west",
+      "crop": "tomato",
+      "variety": "tomato-dawn",
+      "kg": null,
+      "treatment": "Отстрани болните листа. [Източник](https://example.com/)"
+    },
+    {
+      "id": "pepper-picking",
+      "day": "2027-07-15",
+      "text": "Набрах 1,2 кг пипер.",
+      "bed": "greenhouse-east",
+      "crop": "pepper",
+      "variety": null,
+      "kg": 1.2,
+      "treatment": ""
+    }
+  ]
+}

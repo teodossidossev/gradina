@@ -1,0 +1,51 @@
+<header #top class="top">
+  <div class="line">
+    <!-- The list of the years shows the year when there is one, and the heading still says it. -->
+    <div class="title">
+      <h1>
+        @if (garden(); as garden) {
+          {{ garden.name }}
+          <span [class.visually-hidden]="years().length > 1">{{ year() }}</span>
+        } @else {
+          Градина
+        }
+      </h1>
+      @if (years().length > 1) {
+        <select aria-label="Година" (change)="chooseYear($event)">
+          @for (one of years(); track one) {
+            <option [value]="one" [selected]="one === year()">{{ one }}</option>
+          }
+        </select>
+      }
+    </div>
+    @if (garden()) {
+      <p class="day">
+        <span class="date">{{ dayWords() }}</span>
+        <span class="weekday">{{ weekday() }}</span>
+      </p>
+      <!-- The signs of the small buttons say nothing to a screen reader, so it gets the words. -->
+      <div class="buttons">
+        <button type="button" (click)="step(-week)">
+          <span class="wide">‹ Седмица</span>
+          <span class="small" aria-hidden="true">‹</span>
+          <span class="small visually-hidden">Седмица назад</span>
+        </button>
+        <button type="button" (click)="todayAsked.emit()">Днес</button>
+        <button type="button" (click)="step(week)">
+          <span class="wide">Седмица ›</span>
+          <span class="small" aria-hidden="true">›</span>
+          <span class="small visually-hidden">Седмица напред</span>
+        </button>
+        <ng-content />
+      </div>
+    }
+  </div>
+  @if (garden(); as garden) {
+    <app-year-strip
+      [garden]="garden"
+      [day]="day()"
+      [today]="today()"
+      (dayChange)="dayChange.emit($event)"
+    />
+  }
+</header>

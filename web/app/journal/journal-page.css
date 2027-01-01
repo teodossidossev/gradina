@@ -1,0 +1,227 @@
+app-journal-page {
+  display: block;
+}
+
+app-journal-page .content {
+  max-width: var(--text-measure);
+  padding: var(--page-side);
+  overflow-wrap: break-word;
+}
+
+app-journal-page p {
+  margin: 0 0 var(--space-3);
+}
+
+app-journal-page .failed button {
+  margin-left: var(--space-2);
+}
+
+/* As high with the list of years as without it. */
+app-journal-page .title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: var(--control-height);
+  margin-bottom: var(--space-3);
+}
+
+app-journal-page h1 {
+  margin: 0;
+  font-size: var(--title-size);
+  line-height: 1.2;
+}
+
+/* The year of the heading. */
+app-journal-page .title select {
+  font-size: var(--title-size);
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+app-journal-page .new {
+  margin-bottom: var(--space-5);
+}
+
+/* The day and the bed, the plant and the kilograms: all four beside each other, and two by two on a phone.
+   The names of the plants are the longest. */
+app-journal-page fieldset {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+app-journal-page fieldset > * {
+  grid-column: span 3;
+  min-width: 0;
+}
+
+app-journal-page fieldset .long {
+  grid-column: span 4;
+}
+
+app-journal-page fieldset .short {
+  grid-column: span 2;
+}
+
+@media (max-width: 699.98px) {
+  app-journal-page fieldset {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+app-journal-page fieldset .wide {
+  grid-column: 1 / -1;
+}
+
+app-journal-page label {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-weight: 600;
+}
+
+app-journal-page :is(input, textarea, fieldset select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: var(--space-1) var(--space-2);
+  border: var(--line-thin) solid var(--box-edge);
+  border-radius: var(--corner);
+  background: var(--card);
+  color: inherit;
+  font: inherit;
+}
+
+app-journal-page fieldset select {
+  text-overflow: ellipsis;
+}
+
+app-journal-page textarea {
+  display: block;
+  padding: var(--space-2);
+  resize: vertical;
+}
+
+/* The words stand beside their button, or below it where there is no room. */
+app-journal-page .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: var(--space-3);
+}
+
+app-journal-page .refused {
+  margin: 0;
+  color: var(--refused);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* Below the ring of the field. */
+app-journal-page fieldset .refused {
+  margin-top: var(--space-2);
+}
+
+app-journal-page :is(button, fieldset :is(input, select, textarea)):disabled {
+  color: var(--pale-ink);
+  cursor: default;
+}
+
+app-journal-page button:disabled:hover {
+  border-color: var(--line-strong);
+}
+
+app-journal-page .entry {
+  padding: var(--space-3) 0;
+  border-top: var(--line-thin) solid var(--line);
+}
+
+app-journal-page .entry > :last-child,
+app-journal-page .text > :last-child > :last-child {
+  margin-bottom: 0;
+}
+
+app-journal-page h2 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--card-title-size);
+  line-height: 1.3;
+}
+
+app-journal-page h3 {
+  margin: 0 0 var(--space-1);
+  font-size: inherit;
+}
+
+app-journal-page .about {
+  margin-bottom: var(--space-2);
+  color: var(--ink-soft);
+  font-size: var(--small-size);
+}
+
+/* As they were written, with their lines. */
+app-journal-page .words {
+  white-space: pre-wrap;
+}
+
+/* All 6 that there may be in one row, and in two on a phone. */
+app-journal-page .photos {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+@media (max-width: 699.98px) {
+  app-journal-page .photos {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+app-journal-page .photos a {
+  display: block;
+  border-radius: var(--corner);
+}
+
+/* Squares, whatever the shape of the photo is. The ground shows while it is still coming. */
+app-journal-page .photos img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--corner);
+  background: var(--line);
+  object-fit: cover;
+}
+
+app-journal-page .photos button {
+  margin-top: var(--space-1);
+}
+
+app-journal-page .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Without a screen that is touched it would open the same window as the button beside it. */
+@media not (pointer: coarse) {
+  app-journal-page .camera {
+    display: none;
+  }
+}
+
+app-journal-page .text a {
+  color: var(--link);
+  text-underline-offset: 0.2em;
+}
+
+app-journal-page .text a:hover {
+  color: var(--ink);
+}
