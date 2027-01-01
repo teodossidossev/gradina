@@ -16,6 +16,8 @@ here.
 You need Node.js 24 or newer.
 
 ```bash
+git clone <the address of this repository> gradina
+cd gradina
 npm ci
 npm run build
 npm start        # http://127.0.0.1:8791
